@@ -14,14 +14,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: |
           sudo apt-get update
           sudo apt-get install -y python3-gi python3-gi-cairo python3-numpy python3-pil gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 xvfb xauth
           cc -O2 src/desk_hook.c -o bin/desk-hook-fast
           xvfb-run -a /usr/bin/python3 -m unittest discover -s tests -v
           tar --exclude=__pycache__ -czf desk-agents-linux-x64.tar.gz README.md assets bin desk_agents persona scripts src
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: DeskAgents-Linux-Hyprland
           path: desk-agents-linux-x64.tar.gz
@@ -37,8 +37,8 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: pip
@@ -61,7 +61,7 @@ jobs:
           mv dist/DeskAgents.app bundle/
           cp README.md scripts/claude_quota.py bundle/
           ditto -c -k --sequesterRsrc bundle DeskAgents-macOS.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: DeskAgents-${{ runner.os }}-${{ runner.arch }}
           path: DeskAgents-*.zip

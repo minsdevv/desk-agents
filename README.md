@@ -141,3 +141,5 @@ Hold the left button to stop motion immediately. A stationary hold of at least 4
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+Set `DESK_TEST_HERMES=1` to include the optional live gateway check when Hermes is configured.

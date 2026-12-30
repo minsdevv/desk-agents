@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -116,6 +117,29 @@ class TestHermesSseAndIpc(unittest.TestCase):
             finally:
                 srv.stop()
 
+    def test_gateway_health(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+        from desk_agents.config import HermesConfig
+
+        class Gateway(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.path == "/health" else 404)
+                self.end_headers()
+                self.wfile.write(b'{"status":"ready"}')
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Gateway) as server:
+            server.timeout = 4
+            thread = Thread(target=server.handle_request, daemon=True)
+            thread.start()
+            client = HermesClient(HermesConfig(f"http://127.0.0.1:{server.server_port}", ""))
+            self.assertEqual(client.health(), (True, {"status": "ready"}))
+            thread.join(timeout=4)
+
+    @unittest.skipUnless(os.getenv("DESK_TEST_HERMES") == "1", "optional live Hermes gateway")
     def test_live_hermes_gateway_health(self) -> None:
         cfg = load_hermes_config()
         self.assertTrue(cfg.api_key, "API_SERVER_KEY should be configured in ~/.hermes/.env")
