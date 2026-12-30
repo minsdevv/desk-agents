@@ -1,0 +1,68 @@
+name: Build Desk Agents
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hyprland:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi python3-gi-cairo python3-numpy python3-pil gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 xvfb xauth
+          cc -O2 src/desk_hook.c -o bin/desk-hook-fast
+          xvfb-run -a /usr/bin/python3 -m unittest discover -s tests -v
+          tar --exclude=__pycache__ -czf desk-agents-linux-x64.tar.gz README.md assets bin desk_agents persona scripts src
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeskAgents-Linux-Hyprland
+          path: desk-agents-linux-x64.tar.gz
+          if-no-files-found: error
+
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-portable.txt
+      - run: python -m pip install -r requirements-portable.txt
+      - run: python -m unittest discover -s tests -p "test_quota*.py" -v
+      - run: python portable.py --smoke-test
+      - run: python -m PyInstaller --noconfirm --windowed --onedir --name DeskAgents --add-data "assets/sprites/reimu/idle.png:assets/sprites/reimu" portable.py
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath dist/DeskAgents/DeskAgents.exe -ArgumentList '--smoke-test' -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Packaged app failed" }
+          Copy-Item README.md,scripts/claude_quota.py dist/DeskAgents
+          Compress-Archive -Path dist/DeskAgents -DestinationPath DeskAgents-Windows.zip
+      - if: runner.os == 'macOS'
+        run: |
+          dist/DeskAgents.app/Contents/MacOS/DeskAgents --smoke-test
+          mkdir bundle
+          mv dist/DeskAgents.app bundle/
+          cp README.md scripts/claude_quota.py bundle/
+          ditto -c -k --sequesterRsrc bundle DeskAgents-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeskAgents-${{ runner.os }}-${{ runner.arch }}
+          path: DeskAgents-*.zip
+          if-no-files-found: error

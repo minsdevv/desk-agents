@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+*.log
+bin/desk-hook-fast
+dist/
+build/
+*.spec
+.DS_Store
+FEASIBILITY.md

@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""External CLI hook bridge for Desk Agents (portable Python fallback/reference).
+
+Supports Claude Code, Codex CLI, Antigravity (strict protojson stdout contract),
+OpenCode, Hermes, and generic shell scripts. Always exits 0 silently if the
+overlay daemon is not running so it never blocks or interrupts any CLI agent.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import select
+import socket
+import sys
+from pathlib import Path
+from typing import Any, Dict, Tuple
+
+
+def _socket_path() -> Path:
+    override = os.environ.get("DESK_AGENTS_SOCK", "").strip()
+    if override:
+        return Path(override)
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(runtime) / "desk-agents.sock"
+
+
+def _read_stdin_json(timeout: float = 0.04) -> Dict[str, Any]:
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return {}
+        ready, _, _ = select.select([sys.stdin], [], [], timeout)
+        if not ready:
+            return {}
+        raw = sys.stdin.read(65536).strip()
+        if not raw:
+            return {}
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def parse_hook_event(
+    source: str,
+    event: str,
+    detail: str,
+    stdin_data: Dict[str, Any],
+) -> Tuple[str, str, str, bool]:
+    """Normalize source/event/detail from stdin payload. Returns (src, ev, det, should_send)."""
+    ev = event.strip().lower()
+    src = source.strip().lower() or "cli"
+    det = detail.strip()
+    should_send = True
+
+    if src in ("antigravity", "agy"):
+        src = "antigravity"
+        tc = stdin_data.get("toolCall") if isinstance(stdin_data.get("toolCall"), dict) else {}
+        tname = str(tc.get("name") or "").strip()
+        targs = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+        err_str = str(stdin_data.get("error") or "").strip()
+
+        if ev == "pre-invocation":
+            inv_num = stdin_data.get("invocationNum", 0)
+            if isinstance(inv_num, int) and inv_num > 0:
+                should_send = False
+            else:
+                ev = "prompt"
+        elif ev == "pre-tool":
+            if not det and tname:
+                extra = ""
+                if isinstance(targs.get("CommandLine"), str):
+                    extra = f": {targs['CommandLine'].splitlines()[0][:26]}"
+                elif isinstance(targs.get("Path"), str):
+                    extra = f": {Path(targs['Path']).name}"
+                det = f"{tname}{extra}"
+        elif ev == "post-tool":
+            if err_str:
+                ev = "error"
+                if not det:
+                    det = f"{tname}: {err_str[:30]}" if tname else err_str[:56]
+            else:
+                should_send = False
+        elif ev == "stop":
+            reason = str(stdin_data.get("terminationReason") or "").strip().upper()
+            if reason == "ERROR" or err_str:
+                ev = "error"
+                if not det and err_str:
+                    det = err_str[:56]
+            else:
+                ev = "done"
+        elif ev == "session-start":
+            ev = "idle"
+        return src, ev, det[:60], should_send
+
+    # Claude Code, Codex CLI, OpenCode, Hermes, Shell
+    if ev in ("stop", "subagent-stop"):
+        ev = "done"
+    elif ev == "post-tool-fail":
+        ev = "error"
+    elif ev in ("permission-request", "permission"):
+        ev = "approval"
+
+    if stdin_data:
+        tool_name = str(stdin_data.get("tool_name") or "").strip()
+        tool_input = stdin_data.get("tool_input") if isinstance(stdin_data.get("tool_input"), dict) else {}
+        notif_type = str(stdin_data.get("notification_type") or "").strip().lower()
+        msg = str(stdin_data.get("message") or "").strip()
+        err_str = str(stdin_data.get("error") or "").strip()
+
+        if ev == "post-tool":
+            if err_str:
+                ev = "error"
+                if not det:
+                    det = tool_name or err_str[:56]
+            else:
+                should_send = False
+        elif ev in ("pre-tool", "tool", "working", "error", "approval"):
+            if not det and tool_name:
+                extra = ""
+                if isinstance(tool_input.get("command"), str):
+                    extra = f": {tool_input['command'].splitlines()[0][:26]}"
+                elif isinstance(tool_input.get("file_path"), str):
+                    extra = f": {Path(tool_input['file_path']).name}"
+                det = f"{tool_name}{extra}"
+        elif ev == "notification":
+            if "permission" in notif_type or "permission" in msg.lower() or "approve" in msg.lower():
+                ev = "approval"
+                if not det:
+                    det = msg[:44] if msg else "Approval required"
+            elif "idle" in notif_type:
+                ev = "done"
+                if not det:
+                    det = "Waiting for input"
+            else:
+                ev = "approval" if msg else "start"
+                if not det and msg:
+                    det = msg[:44]
+
+    return src, ev, det[:60], should_send
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        return 0
+    if len(argv) == 1:
+        source, raw_event, detail = "cli", argv[0], ""
+    else:
+        source = argv[0]
+        raw_event = argv[1]
+        detail = " ".join(argv[2:])
+
+    stdin_data = _read_stdin_json()
+    src, ev, det, should_send = parse_hook_event(source, raw_event, detail, stdin_data)
+
+    if should_send:
+        sock_path = _socket_path()
+        if sock_path.exists():
+            cwd_str = str(stdin_data.get("cwd") or "") or os.getcwd()
+            payload = json.dumps({"cmd": "hook", "source": src, "event": ev, "detail": det, "cwd": cwd_str[:180]}, ensure_ascii=False) + "\n"
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.15)
+                    s.connect(str(sock_path))
+                    s.sendall(payload.encode("utf-8"))
+                    try:
+                        s.recv(512)
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+
+    if src == "antigravity":
+        if raw_event.strip().lower() == "stop":
+            sys.stdout.write('{"decision":"stop"}\n')
+        else:
+            sys.stdout.write("{}\n")
+        sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

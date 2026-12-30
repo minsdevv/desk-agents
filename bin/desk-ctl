@@ -1,0 +1,800 @@
+#!/usr/bin/env python3
+"""CLI & Hyprland hotkey controller for Desk Agents — Multi-Agent Desktop Companions.
+
+Usage:
+  desk-ctl toggle                       # Show/hide overlay (auto-starts daemon if stopped)
+  desk-ctl chat [clawd|reimu|cirno|...] # Toggle chat drawer (switches speaker if specified)
+  desk-ctl sessions                     # List live tracked CLI agent sessions
+  desk-ctl roam [screen|edge|off]       # Full-screen / bottom-edge / disable roaming
+  desk-ctl dashboard [close]            # Live agents and Pomodoro
+  desk-ctl quota                        # Remaining percent and Unix reset times
+  desk-ctl focus [15|25|50|pause|resume|stop|status]
+  desk-ctl personality <calm|playful|quiet>
+  desk-ctl smart <on|off>               # Dodge pointer and focused fields when unpinned
+  desk-ctl sleep <now|wake|3|10|30|off>
+  desk-ctl snooze [minutes|off]         # Temporarily hide companions (default 15 min)
+  desk-ctl window [walk|sit|off]        # Follow the active window or return to normal
+  desk-ctl pin [on|off]                 # Pin companion in place (pause roaming & auto-dodge)
+  desk-ctl avoid [on|off]               # Toggle smart content-avoidance
+  desk-ctl fullscreen [on|off]          # Toggle auto-hide on fullscreen apps
+  desk-ctl alerts [on|off]              # Toggle approval & long-run desktop alerts
+  desk-ctl physics [on|off|float|toggle]# Toggle 2D Gravity + Platforms vs Zero-G Float
+  desk-ctl toss [char] [vx] [vy]        # Launch companion into a bouncy physical arc
+  desk-ctl ui <frosted|claude-warm|clawd-hud|minimal-zen|matcha-paper>  # Switch UI visual theme
+  desk-ctl opacity <0.35..1.0|ghost|glass|soft|clear>      # Adjust companion translucency
+  desk-ctl theme [status|reload]        # Reload Material You colors from dotfiles
+  desk-ctl poke [char]                  # Poke companion
+  desk-ctl pose <mood> [char]           # Set mood (idle|thinking|working|approval|happy|annoyed|sleepy)
+  desk-ctl say [char:]<text>            # Show speech bubble
+  desk-ctl banter                       # Trigger Reimu & Cirno banter
+  desk-ctl status | show | hide | quit
+
+  # Visual Models (2D Chibi / Pixel / 3D GLB):
+  desk-ctl model list | set <2d|pixel|3d> | char <id> <2d|pixel>
+  desk-ctl model add <id> | remove <id> | size <tiny|small|medium|large|0.5..1.6> | glb <path>
+
+  # Multi-CLI Hook Bridge (Claude Code, Codex, Antigravity, OpenCode, Hermes):
+  desk-ctl hook status
+  desk-ctl hook install [all|claude|codex|antigravity|opencode|hermes]
+  desk-ctl hook uninstall [all|claude|codex|antigravity|opencode|hermes]
+  desk-ctl hook <event> [source] [detail]
+
+  # Lightweight Screen-Aware Roaming AI (~2.5 KB pure-Python MLP):
+  desk-ctl brain [status|scan|train]
+
+  # Hermes LLM Model Selector:
+  desk-ctl llm [status|select]
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from desk_agents.characters import CHARACTERS
+from desk_agents.config import load_overlay_state, save_overlay_state
+from desk_agents.ipc import send_ipc_command
+
+SIZE_PRESETS = {
+    "tiny": 0.60,
+    "small": 0.80,
+    "medium": 1.00,
+    "large": 1.28,
+}
+
+
+def _launch_daemon(mode: str | None = None, open_chat: bool = False) -> None:
+    cmd = [str(ROOT / "bin" / "desk-agent")]
+    if mode in ("2d", "pixel", "3d"):
+        cmd.extend(["--mode", mode])
+    if open_chat:
+        cmd.append("--open-chat")
+
+    # Prefer systemd-run --user so daemon survives shell exit cleanly on Arch/Hyprland
+    env = os.environ.copy()
+    env.setdefault("WAYLAND_DISPLAY", "wayland-1")
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    try:
+        subprocess.run(
+            ["systemctl", "--user", "stop", "desk-agents-ui.service"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        subprocess.run(
+            ["systemctl", "--user", "reset-failed", "desk-agents-ui.service"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
+        )
+        setenv_args = [
+            f"--setenv=WAYLAND_DISPLAY={env['WAYLAND_DISPLAY']}",
+            f"--setenv=XDG_RUNTIME_DIR={env['XDG_RUNTIME_DIR']}",
+            f"--setenv=DISPLAY={env.get('DISPLAY', ':1')}",
+        ]
+        if env.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            setenv_args.append(f"--setenv=HYPRLAND_INSTANCE_SIGNATURE={env['HYPRLAND_INSTANCE_SIGNATURE']}")
+        subprocess.run(
+            [
+                "systemd-run", "--user",
+                "--unit=desk-agents-ui",
+                "--description=Desk Agents — Multi-Agent Desktop Companions",
+                *setenv_args,
+                *cmd,
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=5,
+        )
+    except Exception:
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+        )
+
+    for _ in range(30):
+        time.sleep(0.15)
+        try:
+            send_ipc_command({"cmd": "status"}, timeout=0.5)
+            return
+        except OSError:
+            continue
+
+
+def _handle_model_cmd(args: list[str]) -> int:
+    sub = args[0].lower() if args else "list"
+
+    if sub == "list":
+        try:
+            resp = send_ipc_command({"cmd": "model_list"})
+            print(json.dumps(resp, ensure_ascii=False, indent=2))
+            return 0
+        except OSError:
+            st = load_overlay_state()
+            print(json.dumps({
+                "ok": True,
+                "running": False,
+                "mode": st.mode,
+                "scale": st.sprite_scale,
+                "glb_path": st.glb_path,
+                "available_modes": ["2d", "pixel", "3d"],
+                "available_characters": list(CHARACTERS.keys()),
+                "enabled_characters": st.enabled_characters,
+                "char_styles": st.char_styles,
+            }, ensure_ascii=False, indent=2))
+            return 0
+
+    if sub == "set":
+        if len(args) < 2 or args[1].lower() not in ("2d", "pixel", "3d"):
+            print("Usage: desk-ctl model set <2d|pixel|3d>", file=sys.stderr)
+            return 2
+        style = args[1].lower()
+        st = load_overlay_state()
+        st.mode = style
+        if style in ("2d", "pixel"):
+            for cid in CHARACTERS:
+                st.char_styles[cid] = style if cid in ("reimu", "cirno") else "pixel"
+        save_overlay_state(st)
+
+        try:
+            resp = send_ipc_command({"cmd": "model_set", "style": style})
+            if resp.get("restart_needed"):
+                try:
+                    send_ipc_command({"cmd": "quit"})
+                except OSError:
+                    pass
+                time.sleep(0.4)
+                _launch_daemon(mode=style)
+                resp = {"ok": True, "mode": style, "restarted": True}
+            print(json.dumps(resp, ensure_ascii=False))
+            return 0 if resp.get("ok") else 1
+        except OSError:
+            print(json.dumps({"ok": True, "mode": style, "saved": True, "running": False}, ensure_ascii=False))
+            return 0
+
+    if sub == "char":
+        if len(args) < 3 or args[1].lower() not in CHARACTERS or args[2].lower() not in ("2d", "pixel"):
+            print(f"Usage: desk-ctl model char <{'|'.join(CHARACTERS)}> <2d|pixel>", file=sys.stderr)
+            return 2
+        cid, style = args[1].lower(), args[2].lower()
+        st = load_overlay_state()
+        st.char_styles[cid] = style
+        save_overlay_state(st)
+        try:
+            resp = send_ipc_command({"cmd": "model_char", "char": cid, "style": style})
+            print(json.dumps(resp, ensure_ascii=False))
+            return 0 if resp.get("ok") else 1
+        except OSError:
+            print(json.dumps({"ok": True, "char": cid, "style": style, "saved": True}, ensure_ascii=False))
+            return 0
+
+    if sub in ("add", "remove"):
+        if len(args) < 2 or args[1].lower() not in CHARACTERS:
+            print(f"Usage: desk-ctl model {sub} <{'|'.join(CHARACTERS)}>", file=sys.stderr)
+            return 2
+        cid = args[1].lower()
+        st = load_overlay_state()
+        if sub == "add" and cid not in st.enabled_characters:
+            st.enabled_characters.append(cid)
+        elif sub == "remove" and cid in st.enabled_characters:
+            st.enabled_characters.remove(cid)
+        save_overlay_state(st)
+        try:
+            resp = send_ipc_command({"cmd": f"model_{sub}", "char": cid})
+            print(json.dumps(resp, ensure_ascii=False))
+            return 0 if resp.get("ok") else 1
+        except OSError:
+            print(json.dumps({"ok": True, sub: cid, "saved": True}, ensure_ascii=False))
+            return 0
+
+    if sub == "size":
+        if len(args) < 2:
+            print("Usage: desk-ctl model size <tiny|small|medium|large|0.5..1.6>", file=sys.stderr)
+            return 2
+        raw_sz = args[1].lower()
+        if raw_sz in SIZE_PRESETS:
+            scale = SIZE_PRESETS[raw_sz]
+        else:
+            try:
+                scale = float(raw_sz)
+            except ValueError:
+                print("Size must be tiny|small|medium|large or a number (0.5..1.6)", file=sys.stderr)
+                return 2
+        scale = max(0.45, min(1.6, scale))
+        st = load_overlay_state()
+        st.sprite_scale = scale
+        save_overlay_state(st)
+        try:
+            resp = send_ipc_command({"cmd": "model_size", "scale": scale})
+            print(json.dumps(resp, ensure_ascii=False))
+            return 0 if resp.get("ok") else 1
+        except OSError:
+            print(json.dumps({"ok": True, "scale": scale, "saved": True}, ensure_ascii=False))
+            return 0
+
+    if sub == "glb":
+        if len(args) < 2:
+            print("Usage: desk-ctl model glb </path/to/model.glb>", file=sys.stderr)
+            return 2
+        glb = Path(args[1]).expanduser().resolve()
+        if not glb.is_file():
+            print(f"File not found: {glb}", file=sys.stderr)
+            return 2
+        st = load_overlay_state()
+        st.glb_path = str(glb)
+        save_overlay_state(st)
+        print(json.dumps({"ok": True, "glb_path": str(glb)}, ensure_ascii=False))
+        return 0
+
+    print("Unknown model subcommand. Try: list | set | char | add | remove | size | glb", file=sys.stderr)
+    return 2
+
+
+def _handle_brain_cmd(args: list[str]) -> int:
+    sub = args[0].lower() if args else "status"
+    if sub == "train":
+        return subprocess.call(["python3", str(ROOT / "scripts" / "train_roam_brain.py")])
+    if sub == "scan":
+        try:
+            resp = send_ipc_command({"cmd": "brain_scan"})
+            print(json.dumps(resp, ensure_ascii=False))
+            return 0 if resp.get("ok") else 1
+        except OSError:
+            print(json.dumps({"ok": False, "error": "Desk Agents chưa chạy."}))
+            return 1
+    try:
+        resp = send_ipc_command({"cmd": "brain_status"})
+        print(json.dumps(resp, ensure_ascii=False, indent=2))
+        return 0
+    except OSError:
+        from desk_agents.roam_brain import RoamBrain
+        print(json.dumps({"ok": True, "running": False, "brain": RoamBrain().info()}, ensure_ascii=False, indent=2))
+        return 0
+
+
+def _handle_llm_cmd(args: list[str]) -> int:
+    sub = args[0].lower() if args else "status"
+    if sub in ("select", "set", "pick"):
+        return subprocess.call(["hermes", "model", *args[1:]])
+    return subprocess.call(["hermes", "status"])
+
+
+_CLAUDE_HOOK_EVENTS = (
+    ("UserPromptSubmit", "prompt"),
+    ("PreToolUse", "pre-tool"),
+    ("PostToolUseFailure", "error"),
+    ("Notification", "notification"),
+    ("Stop", "stop"),
+)
+
+_CODEX_HOOK_EVENTS = (
+    ("UserPromptSubmit", "prompt", False),
+    ("PreToolUse", "pre-tool", True),
+    ("PermissionRequest", "permission-request", False),
+    ("PostToolUse", "post-tool", True),
+    ("Stop", "stop", False),
+)
+
+_ALL_HOOK_TARGETS = ("claude", "codex", "antigravity", "opencode", "hermes")
+
+_OPENCODE_PLUGIN_JS = """// Auto-installed by Desk Agents (desk-ctl hook install opencode)
+// Zero-dependency Unix socket bridge (~0.1ms, never throws or blocks OpenCode).
+import net from "node:net";
+
+function sendDeskHook(event, detail = "", cwd = "") {
+  try {
+    const rt = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`;
+    const sock = process.env.DESK_AGENTS_SOCK || `${rt}/desk-agents.sock`;
+    const payload = JSON.stringify({
+      cmd: "hook",
+      source: "opencode",
+      event,
+      detail: String(detail).slice(0, 60),
+      cwd: String(cwd || process.cwd()).slice(0, 180),
+    }) + "\\n";
+    const client = net.createConnection(sock, () => {
+      client.write(payload);
+      client.end();
+    });
+    client.setTimeout(120, () => client.destroy());
+    client.on("error", () => {});
+  } catch {}
+}
+
+export const DeskAgentsPlugin = async ({ directory } = {}) => ({
+  "chat.message": async () => {
+    sendDeskHook("prompt", "", directory);
+  },
+  "tool.execute.before": async (input) => {
+    sendDeskHook("pre-tool", input?.tool || "", directory);
+  },
+  "permission.ask": async (input) => {
+    sendDeskHook("approval", input?.title || input?.type || "Approval required", directory);
+  },
+  event: async ({ event }) => {
+    const t = event?.type || "";
+    if (t === "session.idle") sendDeskHook("done", "", directory);
+    else if (t === "session.error") sendDeskHook("error", event?.properties?.error?.message || "", directory);
+  },
+});
+
+export default DeskAgentsPlugin;
+"""
+
+_HERMES_HOOK_YAML = """name: desk-agents
+description: Forward Hermes Agent CLI/Gateway lifecycle events to Desk Agents desktop companion
+events:
+  - agent:start
+  - agent:step
+  - agent:end
+"""
+
+_HERMES_HOOK_PY = """\"\"\"Hermes Agent hook handler forwarding non-overlay events to Desk Agents (~0.1ms).\"\"\"
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+from pathlib import Path
+from typing import Any, Dict
+
+
+def _send(event: str, detail: str = "") -> None:
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    sock = Path(os.environ.get("DESK_AGENTS_SOCK") or (Path(runtime) / "desk-agents.sock"))
+    if not sock.exists():
+        return
+    payload = json.dumps(
+        {"cmd": "hook", "source": "hermes", "event": event, "detail": detail[:60]},
+        ensure_ascii=False,
+    ) + "\\n"
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.12)
+            s.connect(str(sock))
+            s.sendall(payload.encode("utf-8"))
+    except OSError:
+        pass
+
+
+def handle(event_type: str, context: Dict[str, Any]) -> None:
+    # Desk Agents chat drawer talks to api_server directly via SSE; avoid duplicate toasts.
+    if str(context.get("platform") or "").lower() == "api_server":
+        return
+    plat = str(context.get("platform") or "").strip()
+    if event_type == "agent:start":
+        _send("prompt", plat)
+    elif event_type == "agent:step":
+        _send("working", plat or "step")
+    elif event_type == "agent:end":
+        _send("done", plat)
+"""
+
+
+def _entry_has_desk_hook(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    hooks = entry.get("hooks")
+    if not isinstance(hooks, list):
+        return False
+    return any(isinstance(h, dict) and "desk-hook" in str(h.get("command", "")) for h in hooks)
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _resolve_hook_bin() -> Path:
+    fast_link = Path.home() / ".local" / "bin" / "desk-hook-fast"
+    if fast_link.exists():
+        return fast_link
+    fast_local = ROOT / "bin" / "desk-hook-fast"
+    if fast_local.exists():
+        return fast_local
+    py_link = Path.home() / ".local" / "bin" / "desk-hook"
+    return py_link if py_link.exists() else (ROOT / "bin" / "desk-hook")
+
+
+def _backup_once(path: Path) -> None:
+    if path.is_file():
+        backup = path.with_name(f"{path.name}.pre_desk_agents.backup")
+        if not backup.exists():
+            backup.write_bytes(path.read_bytes())
+
+
+def _hook_status_all(hook_bin: Path) -> dict:
+    claude_cfg = Path.home() / ".claude" / "settings.json"
+    codex_cfg = Path.home() / ".codex" / "hooks.json"
+    agy_cfg = Path.home() / ".gemini" / "config" / "hooks.json"
+    oc_plugin = Path.home() / ".config" / "opencode" / "plugins" / "desk-agents.js"
+    hermes_dir = Path.home() / ".hermes" / "hooks" / "desk-agents"
+
+    def _check_events(path: Path, event_names: list[str]) -> list[str]:
+        found: list[str] = []
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                hooks = data.get("hooks", {}) if isinstance(data, dict) else {}
+                for ev in event_names:
+                    entries = hooks.get(ev, [])
+                    if isinstance(entries, list) and any(_entry_has_desk_hook(e) for e in entries):
+                        found.append(ev)
+            except Exception:
+                pass
+        return found
+
+    claude_ev = _check_events(claude_cfg, [e for e, _ in _CLAUDE_HOOK_EVENTS])
+    codex_ev = _check_events(codex_cfg, [e for e, _, _ in _CODEX_HOOK_EVENTS])
+
+    agy_installed = False
+    if agy_cfg.is_file():
+        try:
+            d = json.loads(agy_cfg.read_text(encoding="utf-8"))
+            agy_installed = isinstance(d, dict) and "desk-agents" in d and d["desk-agents"].get("enabled", True) is not False
+        except Exception:
+            pass
+
+    running = False
+    try:
+        send_ipc_command({"cmd": "status"}, timeout=0.4)
+        running = True
+    except OSError:
+        pass
+
+    return {
+        "ok": True,
+        "daemon_running": running,
+        "hook_bin": str(hook_bin),
+        "agents": {
+            "claude": {"installed": len(claude_ev) == len(_CLAUDE_HOOK_EVENTS), "events": claude_ev, "path": str(claude_cfg)},
+            "codex": {"installed": len(codex_ev) == len(_CODEX_HOOK_EVENTS), "events": codex_ev, "path": str(codex_cfg)},
+            "antigravity": {"installed": agy_installed, "path": str(agy_cfg)},
+            "opencode": {"installed": oc_plugin.is_file(), "path": str(oc_plugin)},
+            "hermes": {"installed": (hermes_dir / "HOOK.yaml").is_file() and (hermes_dir / "handler.py").is_file(), "path": str(hermes_dir)},
+        },
+    }
+
+
+def _install_hook_target(target: str, hook_bin: Path) -> dict:
+    if target == "claude":
+        cfg = Path.home() / ".claude" / "settings.json"
+        _backup_once(cfg)
+        data = json.loads(cfg.read_text(encoding="utf-8")) if cfg.is_file() else {}
+        hooks = data.setdefault("hooks", {})
+        added: list[str] = []
+        for ev_name, hook_ev in _CLAUDE_HOOK_EVENTS:
+            entries = hooks.setdefault(ev_name, [])
+            if not isinstance(entries, list):
+                entries = []
+                hooks[ev_name] = entries
+            # Upgrade existing desk-hook command path if present, else append
+            updated = False
+            for e in entries:
+                if _entry_has_desk_hook(e):
+                    for h in e.get("hooks", []):
+                        if isinstance(h, dict) and "desk-hook" in str(h.get("command", "")):
+                            h["command"] = f"{hook_bin} claude {hook_ev}"
+                            updated = True
+            if not updated:
+                entries.append({"hooks": [{"type": "command", "command": f"{hook_bin} claude {hook_ev}", "timeout": 2}]})
+                added.append(ev_name)
+        _atomic_write_json(cfg, data)
+        return {"target": "claude", "ok": True, "path": str(cfg), "added_events": added}
+
+    if target == "codex":
+        cfg = Path.home() / ".codex" / "hooks.json"
+        _backup_once(cfg)
+        data = json.loads(cfg.read_text(encoding="utf-8")) if cfg.is_file() else {}
+        hooks = data.setdefault("hooks", {})
+        added = []
+        for ev_name, hook_ev, use_matcher in _CODEX_HOOK_EVENTS:
+            entries = hooks.setdefault(ev_name, [])
+            if not isinstance(entries, list):
+                entries = []
+                hooks[ev_name] = entries
+            if any(_entry_has_desk_hook(e) for e in entries):
+                for e in entries:
+                    if _entry_has_desk_hook(e):
+                        for h in e.get("hooks", []):
+                            if isinstance(h, dict) and "desk-hook" in str(h.get("command", "")):
+                                h["command"] = f"{hook_bin} codex {hook_ev}"
+                                h["async"] = True
+                continue
+            entry: dict = {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f"{hook_bin} codex {hook_ev}",
+                        "timeout": 2,
+                        "async": True,
+                    }
+                ]
+            }
+            if use_matcher:
+                entry["matcher"] = ".*"
+            entries.append(entry)
+            added.append(ev_name)
+        _atomic_write_json(cfg, data)
+        return {"target": "codex", "ok": True, "path": str(cfg), "added_events": added, "note": "Run /hooks once in Codex TUI to trust hooks."}
+
+    if target == "antigravity":
+        cfg = Path.home() / ".gemini" / "config" / "hooks.json"
+        _backup_once(cfg)
+        data = json.loads(cfg.read_text(encoding="utf-8")) if cfg.is_file() else {}
+        data["desk-agents"] = {
+            "enabled": True,
+            "PreInvocation": [
+                {"type": "command", "command": f"{hook_bin} antigravity pre-invocation", "timeout": 2}
+            ],
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {"type": "command", "command": f"{hook_bin} antigravity pre-tool", "timeout": 2}
+                    ],
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {"type": "command", "command": f"{hook_bin} antigravity post-tool", "timeout": 2}
+                    ],
+                }
+            ],
+            "Stop": [
+                {"type": "command", "command": f"{hook_bin} antigravity stop", "timeout": 2}
+            ],
+        }
+        _atomic_write_json(cfg, data)
+        return {"target": "antigravity", "ok": True, "path": str(cfg)}
+
+    if target == "opencode":
+        plugin = Path.home() / ".config" / "opencode" / "plugins" / "desk-agents.js"
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        plugin.write_text(_OPENCODE_PLUGIN_JS, encoding="utf-8")
+        return {"target": "opencode", "ok": True, "path": str(plugin)}
+
+    if target == "hermes":
+        hdir = Path.home() / ".hermes" / "hooks" / "desk-agents"
+        hdir.mkdir(parents=True, exist_ok=True)
+        (hdir / "HOOK.yaml").write_text(_HERMES_HOOK_YAML, encoding="utf-8")
+        (hdir / "handler.py").write_text(_HERMES_HOOK_PY, encoding="utf-8")
+        return {"target": "hermes", "ok": True, "path": str(hdir)}
+
+    return {"target": target, "ok": False, "error": f"Unknown target: {target}"}
+
+
+def _uninstall_hook_target(target: str) -> dict:
+    if target in ("claude", "codex"):
+        cfg = (Path.home() / ".claude" / "settings.json") if target == "claude" else (Path.home() / ".codex" / "hooks.json")
+        if not cfg.is_file():
+            return {"target": target, "ok": True, "removed_events": []}
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+        hooks = data.get("hooks", {}) if isinstance(data, dict) else {}
+        ev_list = [e for e, _ in _CLAUDE_HOOK_EVENTS] if target == "claude" else [e for e, _, _ in _CODEX_HOOK_EVENTS]
+        removed = []
+        for ev_name in ev_list:
+            entries = hooks.get(ev_name)
+            if not isinstance(entries, list):
+                continue
+            kept = [e for e in entries if not _entry_has_desk_hook(e)]
+            if len(kept) != len(entries):
+                removed.append(ev_name)
+                if kept:
+                    hooks[ev_name] = kept
+                else:
+                    hooks.pop(ev_name, None)
+        _atomic_write_json(cfg, data)
+        return {"target": target, "ok": True, "removed_events": removed}
+
+    if target == "antigravity":
+        cfg = Path.home() / ".gemini" / "config" / "hooks.json"
+        if cfg.is_file():
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and "desk-agents" in data:
+                data.pop("desk-agents", None)
+                _atomic_write_json(cfg, data)
+                return {"target": "antigravity", "ok": True, "removed": True}
+        return {"target": "antigravity", "ok": True, "removed": False}
+
+    if target == "opencode":
+        plugin = Path.home() / ".config" / "opencode" / "plugins" / "desk-agents.js"
+        if plugin.exists():
+            plugin.unlink()
+            return {"target": "opencode", "ok": True, "removed": True}
+        return {"target": "opencode", "ok": True, "removed": False}
+
+    if target == "hermes":
+        hdir = Path.home() / ".hermes" / "hooks" / "desk-agents"
+        removed = False
+        for fname in ("HOOK.yaml", "handler.py"):
+            f = hdir / fname
+            if f.exists():
+                f.unlink()
+                removed = True
+        try:
+            hdir.rmdir()
+        except OSError:
+            pass
+        return {"target": "hermes", "ok": True, "removed": removed}
+
+    return {"target": target, "ok": False, "error": f"Unknown target: {target}"}
+
+
+def _handle_hook_cmd(args: list[str]) -> int:
+    sub = args[0].lower() if args else "status"
+    hook_bin = _resolve_hook_bin()
+
+    if sub == "status":
+        print(json.dumps(_hook_status_all(hook_bin), ensure_ascii=False, indent=2))
+        return 0
+
+    if sub in ("install", "uninstall"):
+        target = args[1].lower() if len(args) > 1 else "all"
+        targets = list(_ALL_HOOK_TARGETS) if target == "all" else [target]
+        for t in targets:
+            if t not in _ALL_HOOK_TARGETS:
+                print(f"Unsupported hook target '{t}'. Supported: all | {' | '.join(_ALL_HOOK_TARGETS)}", file=sys.stderr)
+                return 2
+        results = [
+            (_install_hook_target(t, hook_bin) if sub == "install" else _uninstall_hook_target(t))
+            for t in targets
+        ]
+        print(json.dumps({"ok": all(r.get("ok") for r in results), "action": sub, "hook_bin": str(hook_bin), "results": results}, ensure_ascii=False, indent=2))
+        return 0
+
+    # Direct event trigger: desk-ctl hook <event> [source] [detail...]
+    event = sub
+    source = args[1] if len(args) > 1 else "cli"
+    detail = " ".join(args[2:]) if len(args) > 2 else ""
+    try:
+        resp = send_ipc_command({"cmd": "hook", "event": event, "source": source, "detail": detail})
+        print(json.dumps(resp, ensure_ascii=False))
+        return 0 if resp.get("ok") else 1
+    except OSError:
+        print(json.dumps({"ok": False, "error": "Desk Agents chưa chạy."}))
+        return 1
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        print(__doc__.strip())
+        return 1
+    cmd = argv[0].lower()
+
+    if cmd == "quota":
+        from desk_agents.quota import read_quota
+        print(json.dumps(read_quota()))
+        return 0
+    if cmd == "model":
+        return _handle_model_cmd(argv[1:])
+    if cmd == "brain":
+        return _handle_brain_cmd(argv[1:])
+    if cmd == "hook":
+        return _handle_hook_cmd(argv[1:])
+    if cmd == "llm":
+        return _handle_llm_cmd(argv[1:])
+
+    payload: dict = {"cmd": cmd}
+    if cmd == "dashboard":
+        payload["close"] = argv[1:] == ["close"]
+    elif cmd == "focus":
+        payload["action"] = argv[1] if len(argv)>1 else "status"
+    elif cmd in ("personality", "smart", "sleep"):
+        payload["value"] = argv[1] if len(argv)>1 else None
+    elif cmd == "snooze":
+        value = argv[1] if len(argv) > 1 else "15"
+        if len(argv) > 2 or (value != "off" and not (value.isdecimal() and len(value) <= 4 and 1 <= int(value) <= 1440)):
+            print("Usage: desk-ctl snooze [1..1440|off]", file=sys.stderr)
+            return 2
+        payload["minutes"] = 0 if value == "off" else int(value)
+    elif cmd == "window":
+        if len(argv) > 2 or (len(argv) == 2 and argv[1] not in ("walk", "sit", "off")):
+            print("Usage: desk-ctl window [walk|sit|off]", file=sys.stderr)
+            return 2
+        if len(argv) == 2:
+            payload["mode"] = argv[1]
+    elif cmd == "opacity":
+        presets = {"ghost": 0.58, "glass": 0.78, "soft": 0.88, "clear": 1.0}
+        raw = argv[1].lower() if len(argv) > 1 else "0.92"
+        try:
+            payload["opacity"] = presets[raw] if raw in presets else float(raw)
+        except ValueError:
+            print("Usage: desk-ctl opacity <0.35..1.0|ghost|glass|soft|clear>", file=sys.stderr)
+            return 2
+    elif cmd in ("avoid", "fullscreen", "pin", "alerts"):
+        if len(argv) > 1 and argv[1].lower() in ("on", "off", "true", "false", "1", "0"):
+            payload["enabled"] = argv[1].lower() in ("on", "true", "1")
+    elif cmd in ("physics", "gravity"):
+        payload["cmd"] = "physics"
+        if len(argv) > 1:
+            mode = argv[1].lower()
+            if mode in ("on", "gravity", "true", "1"):
+                payload["enabled"] = True
+            elif mode in ("off", "float", "zerog", "false", "0"):
+                payload["enabled"] = False
+    elif cmd == "toss":
+        rest = argv[1:]
+        if rest and rest[0].lower() in CHARACTERS:
+            payload["char"] = rest.pop(0).lower()
+        if len(rest) >= 1:
+            try:
+                payload["vx"] = float(rest[0])
+            except ValueError:
+                pass
+        if len(rest) >= 2:
+            try:
+                payload["vy"] = float(rest[1])
+            except ValueError:
+                pass
+    elif cmd == "ui":
+        if len(argv) < 2:
+            payload = {"cmd": "theme", "action": "status"}
+        else:
+            payload = {"cmd": "ui_theme", "theme": argv[1].lower()}
+    elif cmd == "theme":
+        payload["action"] = argv[1].lower() if len(argv) > 1 else "reload"
+    elif cmd == "roam" and len(argv) > 1 and argv[1].lower() in ("screen", "edge", "off"):
+        payload["area"] = argv[1].lower()
+    elif cmd == "chat" and len(argv) > 1 and argv[1].lower() in CHARACTERS:
+        payload["char"] = argv[1].lower()
+    elif cmd == "poke" and len(argv) > 1:
+        payload["char"] = argv[1].lower()
+    elif cmd == "pose":
+        payload["mood"] = argv[1] if len(argv) > 1 else "happy"
+        if len(argv) > 2:
+            payload["char"] = argv[2].lower()
+    elif cmd == "say":
+        raw = " ".join(argv[1:])
+        if ":" in raw and raw.split(":", 1)[0].strip().lower() in CHARACTERS:
+            c, txt = raw.split(":", 1)
+            payload["char"] = c.strip().lower()
+            payload["text"] = txt.strip()
+        else:
+            payload["text"] = raw
+
+    try:
+        resp = send_ipc_command(payload)
+        print(json.dumps(resp, ensure_ascii=False))
+        return 0 if resp.get("ok") else 1
+    except OSError:
+        if cmd in ("toggle", "show", "chat"):
+            _launch_daemon(open_chat=(cmd == "chat"))
+            print(json.dumps({"ok": True, "started": True, "action": cmd}))
+            return 0
+        print(json.dumps({"ok": False, "error": "Desk Agents is not running (start with desk-ctl toggle)."}, ensure_ascii=False))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

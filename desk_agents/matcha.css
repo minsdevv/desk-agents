@@ -1,0 +1,86 @@
+.matcha {
+    background: rgba(246,243,230,0.88);
+    border: 1px solid rgba(255,255,243,0.88);
+    border-radius: 12px;
+    color: #273626;
+    font-family: "CaskaydiaCove Nerd Font Mono", monospace;
+    font-size: 13px;
+    padding: 10px 15px;
+}
+.matcha .workspace > border { border: 1px solid #426946; border-radius: 6px; }
+.matcha .workspace > label { color: #365d35; font-weight: bold; }
+.matcha .workspace { padding: 2px 7px 6px; }
+.matcha button {
+    box-shadow: none;
+    text-shadow: none;
+    background: transparent;
+    border: 1px solid transparent;
+    color: #495d43;
+    border-radius: 4px;
+    padding: 2px 6px;
+    min-height: 22px;
+    min-width: 12px;
+    font-size: 12px;
+}
+.matcha button:hover { background: rgba(78,111,61,0.12); }
+.matcha button:disabled { color: #727a68; }
+.matcha .speaker-pill-clawd-active, .matcha .speaker-pill-reimu-active,
+.matcha .speaker-pill-marisa-active, .matcha .speaker-pill-cirno-active {
+    color: #a34723; font-size: 16px; font-weight: bold;
+}
+.matcha .reimu-status-badge, .matcha .chat-hint-footer {
+    background: transparent; border: none; color: #44563e; font-size: 12px; padding: 1px 3px;
+}
+.matcha .reimu-status-ok, .matcha .session-pill-done, .matcha button:checked {
+    color: #2f5c31; font-weight: bold;
+}
+.matcha .reimu-status-warn, .matcha .session-pill-error, .matcha .session-pill-approval,
+.matcha .reimu-stop-btn, .matcha .reimu-btn-deny { color: #98371b; font-weight: bold; }
+.matcha .session-strip, .matcha .reimu-chat-scroll {
+    border: none; background: transparent; padding: 0;
+}
+.matcha .session-pill { font-size: 11.5px; min-height: 16px; }
+.matcha .session-pill-busy { color: #345b36; }
+.matcha .msg-clawd, .matcha .msg-cirno, .matcha .msg-reimu,
+.matcha .msg-marisa, .matcha .msg-user {
+    background: transparent; color: #243422; font-size: 14px;
+    border: none; margin: 0; padding: 0; border-radius: 0;
+}
+.matcha .terminal-line { padding: 7px 9px; color: #a34723; font-size: 14px; }
+.matcha .terminal-user { background: rgba(106,151,78,0.16); color: #36613c; }
+.matcha .composer {
+    border-top: 1px solid #8c9f7c;
+    border-bottom: 1px solid #8c9f7c;
+    padding: 3px 8px; color: #a34723; font-weight: bold; font-size: 16px;
+}
+.matcha .reimu-input-entry {
+    background: transparent; box-shadow: none; color: #273626; border: none;
+    caret-color: #36613c; padding: 3px; font-size: 14px; font-weight: normal;
+}
+.matcha .reimu-input-entry selection { background: #36613c; color: #fffdf3; }
+.matcha .reimu-tool-bar, .matcha .reimu-approval-card {
+    background: #f5ead5; color: #54351d; border-color: #ae7046;
+}
+.matcha .reimu-approval-cmd { background: #fffaec; color: #4b3022; }
+.matcha .reimu-btn-approve, .matcha .reimu-btn-session, .matcha .reimu-btn-deny {
+    border-color: #987b55; font-size: 11px; padding: 3px;
+}
+.matcha .desk-control:checked { background: transparent; border-color: transparent; }
+.matcha .desk-control:checked:hover { background: rgba(78,111,61,0.14); }
+.matcha .session-pill:hover { background: rgba(78,111,61,0.14); }
+.matcha .workspace .reimu-status-badge { font-size: 12px; font-weight: normal; }
+
+menu.desk-menu {
+    background: #f6f3e6;
+    color: #273626;
+    border: 1px solid #98a98b;
+    border-radius: 9px;
+    padding: 5px;
+    font-family: "CaskaydiaCove Nerd Font Mono", monospace;
+    font-size: 13px;
+}
+.desk-menu menuitem { padding: 5px 10px; min-height: 19px; color: #273626; }
+.desk-menu menuitem:hover { background: #dfe9d4; color: #234b27; border-radius: 5px; }
+.desk-menu menuitem:disabled { color: #777c70; }
+.desk-menu separator { background: #bdc9b1; margin: 4px 8px; min-height: 1px; }
+.desk-menu arrow { color: #466142; }
