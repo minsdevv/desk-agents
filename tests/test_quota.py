@@ -38,3 +38,37 @@ class QuotaTests(unittest.TestCase):
         rows = read_quota(lambda stamp, row: early.append(row))["remaining"]
         self.assertEqual(early, [rows["Codex"]])
         self.assertFalse(rows["AGY Gemini"])
+
+
+class ProviderTests(unittest.TestCase):
+    def test_verified_refill_after_gap(self):
+        from desk_agents.providers import Refills
+        tracker = Refills()
+        full = {"Claude Code": {"week": (100, 500)}}
+        self.assertEqual(tracker.update(full), [])
+        self.assertEqual(tracker.update({"Claude Code": {"week": (13, 400)}}), [])
+        self.assertEqual(tracker.update({"Claude Code": {}}), [])
+        self.assertEqual(tracker.update(full), ["Claude Code · week"])
+        self.assertEqual(tracker.update(full), [])
+
+    def test_claude_privacy_and_expiration(self):
+        from scripts.claude_quota import capture
+        from desk_agents.providers import read_report
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "claude.json"
+            capture({"private": "secret", "rate_limits": {
+                "five_hour": {"used_percentage": 15, "resets_at": 150, "extra": "secret"}}}, path.parent)
+            self.assertNotIn("secret", path.read_text())
+            self.assertEqual(read_report(path, 100), {"5h": (85, 150)})
+            self.assertEqual(read_report(path, 151), {})
+
+    @patch.dict("os.environ", DESK_AGENTS_OPENROUTER_KEY="example")
+    @patch("desk_agents.providers.http.client.HTTPSConnection")
+    def test_budget(self, client):
+        from desk_agents.providers import openrouter_limit
+        response = client.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"data":{"limit":20,"limit_remaining":5}}'
+        self.assertEqual(openrouter_limit(), {"budget": (25, None)})
+        response.status = 403
+        self.assertFalse(openrouter_limit())

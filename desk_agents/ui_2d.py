@@ -24,7 +24,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 gi.require_version("PangoCairo", "1.0")
 
-from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango, PangoCairo
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango, PangoCairo
 
 from desk_agents.animations import AgentMood
 from desk_agents.characters import BANTER_SCRIPTS, CHARACTERS, CharacterSpec
@@ -142,6 +142,9 @@ class ToastBubbleWindow:
         self.app = app
         self.spec = spec
         self.text: str = ""
+        self.notice = ""
+        self.notice_source = 0
+        self.urgent = False
         self.style: str = "thought"  # "thought" (floating dots) or "speech" (curved tail)
         self.approval: bool = False
         self.accent_rgb: Tuple[float, float, float] = spec.accent_rgb
@@ -215,12 +218,36 @@ class ToastBubbleWindow:
         self.style = style if style in ("thought", "speech") else "thought"
         self.approval = approval
         self.accent_rgb = accent_rgb if accent_rgb is not None else self.spec.accent_rgb
-        nw, nh = self._measure(self.text)
+        nw, nh = self._measure(self.text) if self.text else (0, 0)
+        if self.notice:
+            nw = max(nw, 270)
+            nh += 56
         if nw != self.w or nh != self.h:
             self.w, self.h = nw, nh
             self.canvas.set_size_request(nw, nh)
             self.win.resize(nw, nh)
         self.canvas.queue_draw()
+
+    def alert(self, comp, title, body, urgent=False):
+        if self.notice_source:
+            if self.urgent and not urgent:
+                return
+            GLib.source_remove(self.notice_source)
+        self.urgent = urgent
+        self.notice = title + "\n" + " ".join(body.split())
+        self.set_content(self.text if self.is_visible() else "", self.style, self.approval, self.accent_rgb)
+        self.show_near(comp)
+        self.notice_source = GLib.timeout_add(9000 if urgent else 6500, self.clear_alert, comp)
+
+    def clear_alert(self, comp):
+        self.notice_source = 0
+        self.notice = ""
+        if self.text and self.is_visible():
+            self.set_content(self.text, self.style, self.approval, self.accent_rgb)
+            self.reposition_near(comp)
+        else:
+            self.hide()
+        return False
 
     def reposition_near(self, comp: "CompanionWindow", force: bool = False) -> None:
         max_w, max_h = self.app.monitor_size()
@@ -271,7 +298,22 @@ class ToastBubbleWindow:
 
     def _on_draw(self, widget: Gtk.DrawingArea, cr: cairo.Context) -> bool:
         alloc = widget.get_allocation()
-        self.draw(cr, alloc.width, alloc.height)
+        extra = 56 if self.notice else 0
+        self.draw(cr, alloc.width, alloc.height - extra)
+        if self.notice:
+            y = alloc.height - extra + 3
+            _rounded_rect_path(cr, 2, y, alloc.width-4, 51, 8)
+            cr.set_source_rgba(*( (0.49, 0.24, 0.11) if self.urgent else (0.16, 0.28, 0.18) ), 0.97)
+            cr.fill()
+            for n, line in enumerate(self.notice.split("\n", 1)):
+                layout = PangoCairo.create_layout(cr)
+                layout.set_font_description(Pango.FontDescription("Monospace Bold 10" if not n else "Monospace 9"))
+                layout.set_width((alloc.width-26)*Pango.SCALE)
+                layout.set_ellipsize(Pango.EllipsizeMode.END)
+                layout.set_text(line, -1)
+                cr.move_to(13, y + 6 + 21*n)
+                cr.set_source_rgb(0.99, 0.97, 0.88)
+                PangoCairo.show_layout(cr, layout)
         return False
 
     def draw(self, cr: cairo.Context, w: int, h: int) -> None:
@@ -519,8 +561,44 @@ class CompanionWindow:
 
         # Decoupled, 100% click-through floating thought/speech bubble window
         self.toast_win = ToastBubbleWindow(app, spec)
+        self.picture = None
+        self.load_picture(app.state.pictures.get(spec.id))
 
         self.apply_margins()
+
+    def load_picture(self, path):
+        if not path:
+            self.picture = None
+        else:
+            try:
+                image = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 512, 512, True)
+                self.picture = image.apply_embedded_orientation()
+            except (GLib.Error, ValueError, TypeError):
+                return False
+        self.canvas.queue_draw()
+        return True
+
+    def choose_picture(self, reset=False):
+        if reset:
+            self.load_picture(None)
+            self.app.state.pictures.pop(self.spec.id, None)
+        else:
+            dialog = Gtk.FileChooserNative.new("Choose agent image", None,
+                                              Gtk.FileChooserAction.OPEN, "Select", "Cancel")
+            images = Gtk.FileFilter()
+            images.set_name("PNG / JPEG")
+            images.add_mime_type("image/png")
+            images.add_mime_type("image/jpeg")
+            dialog.add_filter(images)
+            path = dialog.get_filename() if dialog.run() == Gtk.ResponseType.ACCEPT else None
+            dialog.destroy()
+            if not path:
+                return
+            if not self.load_picture(path):
+                self.show_toast("Unable to load that image.")
+                return
+            self.app.state.pictures[self.spec.id] = path
+        save_overlay_state(self.app.state)
 
     def update_input_region(self) -> None:
         """Carve tight click-through input region around visible sprite silhouette only."""
@@ -607,7 +685,11 @@ class CompanionWindow:
 
     def _hide_toast(self) -> bool:
         self._toast_hide_id = 0
-        self.toast_win.hide()
+        if self.toast_win.notice and self.toast_win.is_visible():
+            self.toast_win.set_content("")
+            self.toast_win.reposition_near(self)
+        else:
+            self.toast_win.hide()
         return False
 
     def show(self) -> None:
@@ -630,7 +712,21 @@ class CompanionWindow:
 
     def _on_draw(self, widget: Gtk.DrawingArea, cr) -> bool:
         alloc = widget.get_allocation()
-        self.engine.draw(cr, alloc.width, alloc.height)
+        if self.picture is None:
+            self.engine.draw(cr, alloc.width, alloc.height)
+        else:
+            x, y, right, bottom = self.engine.visual_bounds()
+            w, h = self.picture.get_width(), self.picture.get_height()
+            scale = min((right-x)/w, (bottom-y)/h)
+            cr.save()
+            cr.set_operator(cairo.OPERATOR_CLEAR)
+            cr.paint()
+            cr.set_operator(cairo.OPERATOR_OVER)
+            cr.translate((x + right - w*scale)/2, bottom - h*scale)
+            cr.scale(scale, scale)
+            Gdk.cairo_set_source_pixbuf(cr, self.picture, 0, 0)
+            cr.paint_with_alpha(self.app.state.sprite_opacity)
+            cr.restore()
         return False
 
     def _on_enter(self, _w, _ev) -> bool:
@@ -1147,6 +1243,7 @@ class ReimuCirno2DApp:
         self.set_active_speaker(self.active_speaker)
 
         self.tools = CompanionTools(self)
+        GLib.timeout_add_seconds(15, self.start_quota_monitor)
 
         # IPC server for Hyprland hotkeys & desk-ctl
         self.ipc = IpcServer(self._handle_ipc)
@@ -1518,27 +1615,19 @@ class ReimuCirno2DApp:
                 self.trigger_banter()
         return True
 
+    def start_quota_monitor(self):
+        self.tools.monitor_quota()
+        GLib.timeout_add_seconds(300, self.tools.monitor_quota)
+        return False
+
     def _notify_alert_async(self, title: str, body: str, urgent: bool = False) -> None:
         if not self.state.alerts_enabled:
             return
-        def _send() -> None:
-            try:
-                subprocess.run(
-                    [
-                        "notify-send",
-                        "-a", "Desk Agents",
-                        "-u", "normal" if urgent else "low",
-                        "-t", "5000" if urgent else "3000",
-                        title,
-                        body,
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=1.5,
-                )
-            except Exception:
-                pass
-        threading.Thread(target=_send, daemon=True).start()
+        target = self.companions.get(self.active_speaker)
+        if not target or not target.is_visible():
+            target = next((c for c in self.companions.values() if c.is_visible()), None)
+        if target:
+            target.toast_win.alert(target, title, body, urgent)
 
     def handle_external_hook(self, event: str, source: str = "cli", detail: str = "", cwd: str = "") -> None:
         """React to external CLI agent lifecycle hooks & update Multi-Session Live HUD."""

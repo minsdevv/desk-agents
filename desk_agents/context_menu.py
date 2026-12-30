@@ -87,6 +87,9 @@ def build_menu(app, character):
         item(parent, f"Toss {name}", comp.toss, not state.pinned)
 
     def model(parent):
+        item(parent, "Choose image…", comp.choose_picture)
+        if character in state.pictures:
+            item(parent, "Restore sprite", partial(comp.choose_picture, True))
         item(parent, "Pixel", partial(app.set_global_style, "pixel"))
         item(parent, "2D Chibi", partial(app.set_global_style, "2d"))
         parent.append(Gtk.SeparatorMenuItem())
@@ -106,7 +109,7 @@ def build_menu(app, character):
         for key in UI_THEMES:
             item(parent, mark(state.ui_theme == key, THEME_META[key][0]), partial(app.set_ui_theme, key))
         parent.append(Gtk.SeparatorMenuItem())
-        section(parent, "Model & size", model)
+        section(parent, "Image, model & size", model)
         section(parent, f"Opacity · {state.sprite_opacity:.0%}", opacity)
         item(parent, "Reload colors", refresh)
 

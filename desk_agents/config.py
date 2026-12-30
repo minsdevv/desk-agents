@@ -60,6 +60,7 @@ class OverlayState:
     personality: str = "calm"
     smart_dodge: bool = True
     auto_sleep: int = 3
+    pictures: dict = field(default_factory=dict)
     pomodoro: dict = field(default_factory=dict)
     enabled_characters: List[str] = field(default_factory=lambda: ["clawd"])
     char_styles: Dict[str, str] = field(default_factory=_default_char_styles)
@@ -104,7 +105,7 @@ def load_overlay_state() -> OverlayState:
         try:
             raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
             for k in (
-                "personality", "smart_dodge", "auto_sleep", "pomodoro",
+                "personality", "smart_dodge", "auto_sleep", "pomodoro", "pictures",
                 "mode", "ui_theme", "margin_right", "margin_bottom", "mascot_width", "mascot_height",
                 "sprite_scale", "sprite_opacity", "visible", "snooze_until", "enabled_characters", "char_styles",
                 "active_speaker", "positions", "window_mode", "roam_enabled", "roam_area", "pinned", "avoid_content",
@@ -114,6 +115,8 @@ def load_overlay_state() -> OverlayState:
                     setattr(state, k, raw[k])
         except Exception:
             pass
+    if not isinstance(state.pictures, dict):
+        state.pictures = {}
     # Ensure all character position & style entries exist
     defaults = _default_positions()
     if not isinstance(state.positions, dict):

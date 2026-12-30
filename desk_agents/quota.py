@@ -88,7 +88,7 @@ def read_quota(on_codex=None):
     try:
         agy = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
         proc = subprocess.run([agy, "usage"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=12, check=True, text=True,
+                              stderr=subprocess.DEVNULL, timeout=25, check=True, text=True,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         rows.update(parse_agy(proc.stdout, time.time()))
     except (OSError, subprocess.SubprocessError, UnicodeError):

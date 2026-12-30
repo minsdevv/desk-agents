@@ -32,7 +32,34 @@ desk-ctl toggle
 
 Hermes chat needs a separately configured Hermes API server. The companion and quota dashboard work without it.
 
+## Quota and alerts
+
+The dashboard displays **remaining** quota. A dash means that there is no current report. Refresh reads the available sources. With alerts enabled, the companion also checks every five minutes in the background while visible. The open dashboard checks every two minutes. An alert requires a measured increase from below 100% to 100% during the same app session. Expired data, the first reading and a missing report never trigger a refill. A reset can go undetected if the next report already shows usage.
+
+| Source | Setup |
+| --- | --- |
+| Codex | Reads recent local JSONL account limits in `$CODEX_HOME/sessions` or `~/.codex/sessions`. |
+| Antigravity | Install and sign in to `agy`. The app runs `agy usage`. The AGY Claude/GPT row is separate from Claude Code. |
+| Claude Code | Run `python3 scripts/claude_quota.py --install`, then reopen Claude Code. On Windows use `python`. The portable archive includes the script next to the app. |
+| OpenRouter | Optionally supply `DESK_AGENTS_OPENROUTER_KEY` in the app environment. Only this integration sends the supplied key to [OpenRouter](https://openrouter.ai/docs/api-reference/limits) to check a capped key's remaining budget. |
+| OpenCode, Gemini CLI, Hermes | External report support only. Configure your provider integration to write the files described below. |
+
+The installer copies the [Claude status line](https://code.claude.com/docs/en/statusline) helper to `~/.config/desk-agents/`, backs up existing settings in that directory and preserves any existing status line. If you already have a status line, feed the same JSON to the helper from your existing script and discard the helper's stdout. Only percentages and reset timestamps are cached. Data depends on the CLI exposing rate limits. To remove the integration, remove its `statusLine` entry from Claude settings.
+
+For other tools, write `opencode.json`, `gemini.json` or `hermes.json` in `~/.config/desk-agents/quota/` with either or both windows. Replace the sample timestamps with real future Unix reset times from your provider. Never store access tokens in these reports.
+
+```json
+{
+  "five_hour": {"used_percentage": 15, "resets_at": 1800000000},
+  "seven_day": {"used_percentage": 30, "resets_at": 1800200000}
+}
+```
+
 ## Hyprland features
+
+Right-click a companion and select **Appearance → Image, model & size → Choose image**. The local image path is saved per character. Keep the file in place. **Restore sprite** returns to the animated character. Custom images are static.
+
+Alerts appear under the companion's speech bubble. Toggle them in the chat drawer or with `desk-ctl alerts off`. Hiding the companion hides its alerts too.
 
 ### Chat drawer (2D and pixel modes)
 
@@ -50,7 +77,7 @@ Chat and Pin are on the first level. **Agents** opens a new Hermes chat or jumps
 
 - **Agent dashboard** shows hook states and last activity. Select a row to focus the associated terminal. The list updates while open. Escape closes it.
 - **Quota left** shows remaining percentages and local reset times. Codex uses the latest account report found in recent local session logs. Hover over Codex for its report time. AGY rows come from `agy usage` and belong to Antigravity, including the Claude/GPT group. A dash means unavailable or expired. Refresh runs on demand or every two minutes while the dashboard is open.
-- **Pomodoro** starts one focus interval followed by one automatic break. The presets are 15/5, 25/5 and 50/10 minutes. Pause and resume from the menu or dashboard. The timer survives restarts. Desktop notifications follow Agent alerts.
+- **Pomodoro** starts one focus interval followed by one automatic break. The presets are 15/5, 25/5 and 50/10 minutes. Pause and resume from the menu or dashboard. The timer survives restarts. Timer reminders follow Agent alerts.
 - **Personality** offers Calm, Playful and Quiet. Quiet suppresses routine agent bubbles but preserves approvals and errors. Wake-up greetings vary with local time.
 - **Sleep** curls Clawd up after 3, 10 or 30 minutes of companion inactivity. A pinned companion sleeps in place. Otherwise it moves to a bottom corner. Left-click to wake. Right-click still opens the menu.
 - **Smart dodge** uses pointer proximity and focused editable field bounds where AT-SPI exposes screen coordinates. It never reads typed text. Unpin first to allow movement. Direct clicks and dragging take precedence.
@@ -106,9 +133,9 @@ Right-click Clawd and open **Window movement**. Walk follows the sides and upper
 
 Hold the left button to stop motion immediately. A stationary hold of at least 400 ms does not open chat or poke Clawd. Pause before releasing to avoid throwing. With gravity enabled, releasing above an empty desktop still lets Clawd fall.
 
-### Hyprland Keybinds (`~/.config/hypr/custom/keybinds.lua`)
-* `SUPER + R`: Show / hide Desk Agents (`0.00% CPU` deep sleep when hidden).
-* `SUPER + SHIFT + Space`: Toggle chat drawer.
+### Suggested Hyprland keybinds
+* `SUPER + R`: Run `desk-ctl toggle`.
+* `SUPER + SHIFT + Space`: Run `desk-ctl chat`.
 
 ### Tests
 ```bash

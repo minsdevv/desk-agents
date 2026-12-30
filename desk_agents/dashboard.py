@@ -3,6 +3,7 @@
 import time
 import threading
 
+from desk_agents.providers import PROVIDERS, Refills
 from desk_agents.quota import display, read_quota
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
@@ -49,21 +50,32 @@ class Dashboard:
         self.card.add(quota_header)
         grid = Gtk.Grid(column_spacing=6, row_spacing=6)
         self.cells = {}
+        self.refills = Refills()
+        self.optional = {}
         for col, title in enumerate(("Provider", "5 hours", "Week")):
             label = self.label(title, "board-meta")
             label.set_hexpand(True)
             grid.attach(label, col, 0, 1, 1)
-        for row, name in enumerate(("Codex", "AGY Gemini", "AGY Claude/GPT"), 1):
+        for row, name in enumerate(PROVIDERS, 1):
             provider = self.label(name, "board-meta")
             if row == 1:
                 self.codex_label = provider
-            else:
+            elif name == "Claude Code":
+                provider.set_tooltip_text("Claude Code · statusLine rate limits")
+            elif name.startswith("AGY"):
                 provider.set_tooltip_text("Antigravity model group · agy usage")
             grid.attach(provider, 0, row, 1, 1)
             for col, key in enumerate(("5h", "week"), 1):
                 cell = self.label("", "board-meta")
                 grid.attach(cell, col, row, 1, 1)
                 self.cells[name, key] = cell
+            if row > 4:
+                self.optional[name] = [provider, self.cells[name, "5h"], self.cells[name, "week"]]
+                for widget in self.optional[name]:
+                    widget.set_no_show_all(True)
+        self.budget = self.label("", "board-meta")
+        self.budget.set_no_show_all(True)
+        grid.attach(self.budget, 0, len(PROVIDERS)+1, 3, 1)
         self.card.add(grid)
         self.card.add(Gtk.Separator())
         self.quota = None
@@ -109,7 +121,9 @@ class Dashboard:
         threading.Thread(target=worker, daemon=True).start()
 
     def apply_codex(self, stamp, row):
-        self.quota = {"remaining": {"Codex": row}}
+        if not self.quota:
+            self.quota = {"remaining": {}}
+        self.quota["remaining"]["Codex"] = row
         self.codex_label.set_tooltip_text(
             time.strftime("Local report · %d/%m %H:%M", time.localtime(stamp))
             if stamp else "No recent Codex report")
@@ -117,6 +131,15 @@ class Dashboard:
 
     def apply_quota(self, result):
         self.quota = result
+        rows = result["remaining"] if result else {}
+        for name, widgets in self.optional.items():
+            for widget in widgets:
+                widget.set_visible(bool(rows.get(name)))
+        self.budget.set_visible("OpenRouter" in rows)
+        self.budget.set_text("OpenRouter budget   " + display(rows.get("OpenRouter", {}).get("budget"), time.time()))
+        events = self.refills.update(rows)
+        if events:
+            self.app._notify_alert_async("Quota full · 100%", ", ".join(events))
         self.next_check = time.monotonic() + 120
         self.reload.set_sensitive(True)
         self.checked.set_text(time.strftime("Checked %H:%M", time.localtime(result["checked_at"]))
@@ -205,7 +228,7 @@ class Dashboard:
                 btn.add(lines)
                 self.rows.add(btn)
             self.scroll.set_min_content_height(min(max(45, len(live)*56), 320,
-                                                    max(70, self.app.monitor_size()[1]-490)))
+                                                    max(70, self.app.monitor_size()[1]-530)))
             self.rows.show_all()
         for session, stamp in self.timestamps:
             stamp.set_text(session.elapsed_str() + " ago")
