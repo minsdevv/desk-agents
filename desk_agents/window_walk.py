@@ -120,11 +120,20 @@ class WindowWalk:
                 cr.paint_with_alpha(engine._cur_opacity)
             cr.restore()
             return
-        face = 'blink' if engine.time < engine._blink_end else 'idle'
+        face = 'blink' if engine.time < engine._blink_end else 'eyeless'
         cr.set_source_surface(engine.surfaces[face], 0, 0)
         cr.get_source().set_filter(cairo.FILTER_NEAREST)
         cr.rectangle(1, 3, 16, 7)
         cr.fill()
+        if face == 'eyeless':
+            # Undo the ledge rotation so the eyes follow the screen-space pointer.
+            angle = math.radians(self.angle)
+            dx = engine.eye_dx * math.cos(angle) + engine.eye_dy * math.sin(angle)
+            dy = engine.eye_dy * math.cos(angle) - engine.eye_dx * math.sin(angle)
+            cr.set_source_rgb(0.122, 0.102, 0.090)
+            for x in (5, 12):
+                cr.rectangle(x + 0.75*dx, 5 + 0.55*dy, 1, 2)
+            cr.fill()
         sitting = self.stage == 'seat' and not self.moving
         beat = int(engine.time * 2 if sitting else self.phase) % 2
         cr.set_source_rgb(0.70, 0.32, 0.21)

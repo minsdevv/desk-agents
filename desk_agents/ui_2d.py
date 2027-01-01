@@ -759,6 +759,8 @@ class CompanionWindow:
             if self._pointer_down:
                 return True
             self._pressed_at = time.monotonic()
+            self._throw_drag = bool(getattr(ev, "state", 0) & Gdk.ModifierType.CONTROL_MASK)
+            self._pending_motion = False
             self._pointer_down = True
             self.physics.stop()
             self.engine.falling = False
@@ -795,7 +797,9 @@ class CompanionWindow:
         # Rate-limit Wayland drag commits to ~60Hz (16ms) so 1000Hz mice NEVER stall Hyprland!
         now = time.monotonic()
         if self._dragging and (now - self._drag_last_apply_ts) < 0.016:
+            self._pending_motion = True
             return True
+        self._pending_motion = False
         self._drag_last_apply_ts = now
 
         cur = get_cursor_pos() if self._drag_start_cursor is not None else None
@@ -886,6 +890,10 @@ class CompanionWindow:
     def _on_release(self, _w, ev: Gdk.EventButton) -> bool:
         if ev.button != 1 or not self._pointer_down:
             return False
+        # Apply any final motion skipped by the Wayland commit limiter.
+        if self._dragging and self._pending_motion and self._drag_start_cursor is not None:
+            self._drag_last_apply_ts = 0
+            self._on_motion(_w, ev)
         self._pointer_down = False
         was_drag = self._dragging
         self._dragging = False
@@ -893,7 +901,7 @@ class CompanionWindow:
         self.engine.dragging = False
         self.engine.drag_vx = 0.0
         now = time.monotonic()
-        vx, vy = self._drag_vel.velocity(now)
+        vx, vy = self._drag_vel.velocity(now) if self._throw_drag else (0.0, 0.0)
         self._drag_vel.reset()
 
         if not was_drag and now - self._pressed_at >= 0.4:
@@ -945,8 +953,6 @@ class CompanionWindow:
             if self.app.chat_win.get_visible() and self.app.active_speaker == self.spec.id:
                 _, line = self.engine.trigger_poke()
                 self.show_toast(line, duration_sec=2.8, style="speech")
-                if not self.app.state.pinned:
-                    self.toss(vx=random.uniform(-160.0, 160.0), vy=-320.0, keep_mood=True)
             else:
                 self.engine.set_mood(AgentMood.HAPPY, duration=1.4)
                 self.app.set_active_speaker(self.spec.id)
@@ -1031,7 +1037,16 @@ class CompanionWindow:
         self.apply_margins()
 
     def step(self, dt: float) -> None:
-        if not self.is_visible() or self.app._menu_open or (self._pointer_down and not self._dragging):
+        if not self.is_visible():
+            return
+        self.engine.paused_for_menu = self.app._menu_open
+        if self.app._menu_open:
+            # Keep facial animation alive without advancing the physical position.
+            self.engine.step(dt)
+            if self.engine.visual_state_changed():
+                self.canvas.queue_draw()
+            return
+        if self._pointer_down and not self._dragging:
             return
         if self.spec.id == "clawd" and self.engine.mood == AgentMood.IDLE and not self._pointer_down:
             delay = self.app.state.auto_sleep
@@ -1340,7 +1355,7 @@ class ReimuCirno2DApp:
         if not vis:
             return 0
         if self._menu_open:
-            return 0
+            return 66
         if any(
             c.engine.dragging
             or c.engine.falling
@@ -1425,12 +1440,11 @@ class ReimuCirno2DApp:
             # Reuse the cursor sample for both eye tracking and proximity avoidance.
             if (
                 not self._hidden_by_fullscreen
-                and not self._menu_open
                 and clawd is not None
                 and "clawd" in self.state.enabled_characters
                 and not clawd.engine.dragging
                 and clawd.engine.mood != AgentMood.SLEEPY
-                and ((not clawd.engine.window_walk and clawd.engine.mood in (AgentMood.IDLE, AgentMood.THINKING))
+                and (self._menu_open or (not clawd.engine.window_walk and clawd.engine.mood in (AgentMood.IDLE, AgentMood.THINKING))
                      or (self.state.smart_dodge and not self.state.pinned))
             ):
                 cpos = get_cursor_pos()
@@ -1443,17 +1457,20 @@ class ReimuCirno2DApp:
                     and not self._hidden_by_fullscreen and "clawd" in self.state.enabled_characters
                     and clawd.engine.mood != AgentMood.SLEEPY):
                 wait_sec = 0.35
+            if self._menu_open and clawd and not self._hidden_by_fullscreen:
+                wait_sec = 0.08
             self._bg_screen_dirty.wait(timeout=wait_sec)
 
     def _apply_clawd_eye_target(self, cx: int, cy: int) -> None:
         clawd = self.companions.get("clawd")
-        if clawd is None or not clawd.is_visible() or clawd.engine.dragging or self._menu_open:
+        if clawd is None or not clawd.is_visible() or clawd.engine.dragging or clawd._pointer_down:
             return
         mw, mh = self.monitor_size()
         char_x = mw - clawd.margin_right - clawd.w * 0.5
         char_y = mh - clawd.margin_bottom - clawd.h * 0.5
-        self.tools.dodge((cx, cy), pointer=True)
-        if not clawd.engine.window_walk and clawd.engine.set_eye_target(cx - char_x, cy - char_y):
+        if not self._menu_open:
+            self.tools.dodge((cx, cy), pointer=True)
+        if clawd.engine.set_eye_target(cx - char_x, cy - char_y):
             clawd.canvas.queue_draw()
 
     def _apply_screen_guard(self, snap: ScreenSnapshot) -> None:
@@ -1561,6 +1578,8 @@ class ReimuCirno2DApp:
                 )
                 if spot is not None:
                     def _apply(c=comp, sp=spot, sn=snap):
+                        if not announce and time.monotonic() < c._window_resume:
+                            return
                         self._last_snap = sn
                         c.move_to_ai_spot(sp)
                         if announce:
@@ -1609,7 +1628,7 @@ class ReimuCirno2DApp:
             return False
 
         # Periodic lively banter when both Reimu & Cirno are visible and idle!
-        if now >= self._next_banter_at and self._active_run_id is None:
+        if not self._menu_open and now >= self._next_banter_at and self._active_run_id is None:
             self._next_banter_at = now + random.uniform(55.0, 95.0)
             if self._is_char_visible("reimu") and self._is_char_visible("cirno"):
                 self.trigger_banter()
@@ -2454,7 +2473,8 @@ class ReimuCirno2DApp:
         menu = build_menu(self, char_id)
         self._active_menu = menu
         self._menu_open = True
-        self._set_tick_rate(0)
+        self._set_tick_rate(self._desired_tick_ms())
+        self._bg_screen_dirty.set()
 
         def dismissed(*_args):
             if self._active_menu is not menu:

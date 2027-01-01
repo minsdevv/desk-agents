@@ -29,6 +29,7 @@ class DrawerTests(unittest.TestCase):
 
     @patch.object(ui, "save_overlay_state")
     def test_pin_stops_flight_and_blocks_toss(self, save):
+        self.comp.canvas = Mock()
         self.comp.physics.launch(400, -450)
         self.app.set_pinned(True)
         self.assertFalse(self.comp.physics.active)
@@ -41,10 +42,12 @@ class DrawerTests(unittest.TestCase):
 
     def test_menu_freezes_flight(self):
         self.comp.is_visible.return_value = True
+        self.comp.canvas = Mock()
         self.comp.physics.launch(400, -450)
         self.app._menu_open = True
         self.comp.step(0.25)
-        self.comp.engine.step.assert_not_called()
+        self.comp.engine.step.assert_called_once_with(0.25)
+        self.assertEqual((self.comp.margin_right, self.comp.margin_bottom), (125, 50))
         self.assertTrue(self.comp.physics.active)
 
     def test_old_event_cannot_finish_current_run(self):

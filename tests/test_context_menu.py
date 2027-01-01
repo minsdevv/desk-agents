@@ -109,7 +109,7 @@ class CompactMenuTests(unittest.TestCase):
         c.engine.window_walk.stage = "seat"
         self.assertEqual(app._desired_tick_ms(), 250)
         app._menu_open = True
-        self.assertEqual(app._desired_tick_ms(), 0)
+        self.assertEqual(app._desired_tick_ms(), 66)
         app._menu_open = False
         c.is_visible.return_value = False
         self.assertEqual(app._desired_tick_ms(), 0)

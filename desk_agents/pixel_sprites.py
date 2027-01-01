@@ -508,6 +508,7 @@ PIXEL_GRIDS: Dict[str, Dict[str, List[str]]] = {
         "blink": _CLAWD_BLINK,
         "sleepy": _CLAWD_SLEEPY,
         "working": _CLAWD_WORKING,
+        "working_eyeless": [row.replace("Z", "O") for row in _CLAWD_WORKING],
         "happy": _CLAWD_HAPPY,
         "annoyed": _CLAWD_ANNOYED,
     },

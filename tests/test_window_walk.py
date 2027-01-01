@@ -117,6 +117,90 @@ class PointerTests(unittest.TestCase):
         self.assertFalse(c.physics.active)
         self.assertEqual(c.margin_bottom, 370)
 
+    def drag_and_release(self, ctrl=False):
+        c = self.c
+        self.event.state = ui.Gdk.ModifierType.CONTROL_MASK if ctrl else 0
+        with patch.object(ui, "get_cursor_pos", side_effect=[(1500,600), (1540,600), (1580,600)]), \
+             patch.object(ui.time, "monotonic", return_value=10) as clock:
+            c._on_press(None, self.event)
+            for tick in (10.02, 10.04):
+                clock.return_value = tick
+                c._on_motion(None, self.event)
+            c._on_release(None, self.event)
+
+    @patch.object(ui, "get_cursor_pos", side_effect=[(1500,600), (1520,600), (1570,620)])
+    def test_release_flushes_rate_limited_motion(self, pos):
+        c = self.c
+        c.app.state.gravity_enabled = False
+        with patch.object(ui.time, "monotonic", return_value=10) as clock:
+            c._on_press(None, self.event)
+            clock.return_value = 10.02
+            c._on_motion(None, self.event)
+            clock.return_value = 10.025
+            c._on_motion(None, self.event)
+            self.assertEqual(c.margin_right, 280)
+            c._on_release(None, self.event)
+        self.assertEqual((c.margin_right, c.margin_bottom), (230, 380))
+        self.assertFalse(c.physics.active)
+
+    @patch.object(ui, "get_cursor_pos", return_value=(1500, 600))
+    def test_chat_poke_does_not_throw(self, pos):
+        c = self.c
+        c.app.chat_win.get_visible.return_value = True
+        c.app.active_speaker = c.spec.id
+        c._on_press(None, self.event)
+        c._on_release(None, self.event)
+        self.assertFalse(c.physics.active)
+        c.show_toast.assert_called_once()
+
+    def test_fast_drag_places_without_launch(self):
+        c = self.c
+        c.app.state.gravity_enabled = False
+        self.drag_and_release()
+        self.assertFalse(c.physics.active)
+        self.assertEqual((c.margin_right, c.margin_bottom), (220,400))
+        c.app.persist_positions.assert_called_once()
+
+    def test_drag_under_gravity_drops_vertically(self):
+        self.drag_and_release()
+        self.assertTrue(self.c.physics.active)
+        self.assertEqual((self.c.physics.vx, self.c.physics.vy), (0,0))
+
+    def test_ctrl_drag_can_throw(self):
+        self.c.app.state.gravity_enabled = False
+        self.drag_and_release(ctrl=True)
+        self.assertTrue(self.c.physics.active)
+        self.assertGreater(self.c.physics.vx, 0)
+
+    def test_menu_eyes_and_blink_without_movement(self):
+        c = self.c
+        c.app._menu_open = True
+        c.app.companions = {"clawd": c}
+        c.engine._next_blink = c.engine.time
+        c.engine.set_waypoint(300,400,500,500)
+        c.step(0.066)
+        self.assertGreater(c.engine._blink_end, c.engine.time)
+        self.assertEqual((c.margin_right,c.margin_bottom), (300,400))
+        ui.ReimuCirno2DApp._apply_clawd_eye_target(c.app, 1900, 1000)
+        self.assertNotEqual(c.engine.eye_dx, 0)
+        c.app.tools.dodge.assert_not_called()
+        c.canvas.queue_draw.assert_called()
+
+    def test_menu_working_pose_follows_cursor_on_canvas(self):
+        c = self.c
+        c.app._menu_open = True
+        c.app.companions = {"clawd": c}
+        c.engine.set_mood(ui.AgentMood.WORKING)
+        c.step(0.066)
+        frames = []
+        for x in (250, 1900):
+            ui.ReimuCirno2DApp._apply_clawd_eye_target(c.app, x, 600)
+            frame = ui.cairo.ImageSurface(ui.cairo.FORMAT_ARGB32, c.w, c.h)
+            c.engine.draw(ui.cairo.Context(frame), c.w, c.h)
+            frames.append(bytes(frame.get_data()))
+        self.assertNotEqual(frames[0], frames[1])
+        self.assertEqual((c.margin_right, c.margin_bottom), (300, 400))
+
     def test_detach_when_window_disappears(self):
         c = self.c
         c._window_resume = 0

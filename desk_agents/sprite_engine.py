@@ -356,7 +356,7 @@ class SpriteCompanionEngine:
         """Update pixel eye look direction toward cursor. Returns True if eye offset changed."""
         nx = -1 if dx_px < -90.0 else (1 if dx_px > 90.0 else 0)
         ny = -1 if dy_px < -110.0 else (1 if dy_px > 110.0 else 0)
-        if self.facing_left:
+        if self.facing_left and not self.window_walk:
             nx = -nx
         changed = (nx != self.eye_dx) or (ny != self.eye_dy)
         self.eye_dx, self.eye_dy = nx, ny
@@ -425,7 +425,7 @@ class SpriteCompanionEngine:
         anim_tick = int(self.time * 15.0) if (self.particles or self.mood in (AgentMood.WORKING, AgentMood.APPROVAL)) else 0
         if self.window_walk:
             walk = self.window_walk
-            key = (self.mood, walk.stage, walk.angle, walk.pixel, blink, walk.moving,
+            key = (self.mood, walk.stage, walk.angle, walk.pixel, blink, walk.moving, self.eye_dx, self.eye_dy,
                    int(self.time * 2 if walk.stage == "seat" else walk.phase), round(self._cur_opacity, 2))
             if key == self._last_visual_key:
                 return False
@@ -643,7 +643,7 @@ class SpriteCompanionEngine:
         roam_dy = 0.0
 
         # Auto-doze into cozy SLEEPY (Zzz) state after extended calm inactivity (saves even more CPU!)
-        if m == AgentMood.IDLE and not self.dragging and not self.falling and ((not self._wp_active and not self._roam_moving) or self.doze_after_seconds == math.inf):
+        if m == AgentMood.IDLE and not self.paused_for_menu and not self.dragging and not self.falling and ((not self._wp_active and not self._roam_moving) or self.doze_after_seconds == math.inf):
             self.idle_seconds += dt
             if self.idle_seconds >= self.doze_after_seconds:
                 self.mood = AgentMood.SLEEPY
@@ -916,6 +916,9 @@ class SpriteCompanionEngine:
                 pose_name = "blink"
             elif m in (AgentMood.IDLE, AgentMood.THINKING, AgentMood.TALKING) and "eyeless" in self._scaled_cache:
                 pose_name = "eyeless"
+                draw_dynamic_clawd_eyes = True
+            elif m in (AgentMood.WORKING, AgentMood.APPROVAL) and "working_eyeless" in self._scaled_cache:
+                pose_name = "working_eyeless"
                 draw_dynamic_clawd_eyes = True
             elif m == AgentMood.SLEEPY and "sleepy" in self._scaled_cache:
                 pose_name = "sleepy"

@@ -131,7 +131,7 @@ desk-ctl llm [status|select]
 
 Right-click Clawd and open **Window movement**. Walk follows the sides and upper edge of the focused window, with a seated break for about nine seconds. Sit stays near the top. If the desktop bar leaves too little clearance, Clawd shrinks and uses the inside edge. With no eligible window, normal desktop behavior resumes. Pin pauses movement. Dragging temporarily detaches Clawd for eight seconds. Selecting a regular roam mode exits window mode.
 
-Hold the left button to stop motion immediately. A stationary hold of at least 400 ms does not open chat or poke Clawd. Pause before releasing to avoid throwing. With gravity enabled, releasing above an empty desktop still lets Clawd fall.
+Hold the left button to stop motion immediately. A stationary hold of at least 400 ms does not open chat or poke Clawd. Drag normally to reposition. Hold Ctrl when starting a drag to throw on release. Opening the context menu pauses movement while eyes and expressions stay active. With gravity enabled, releasing above an empty desktop still lets Clawd fall.
 
 ### Suggested Hyprland keybinds
 * `SUPER + R`: Run `desk-ctl toggle`.
