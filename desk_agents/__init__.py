@@ -1,3 +1,3 @@
-"""Reimu Desktop Agent — lightweight 3D glTF/OpenGL desktop companion backed by Hermes."""
+"""Desk Agents desktop companions and quota dashboard."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

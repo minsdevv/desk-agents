@@ -73,6 +73,8 @@ class OverlayState:
     pinned: bool = False  # lock companion in place (disables autonomous roaming & auto-dodge)
     avoid_content: bool = True  # auto-dodge active window text/code interior
     hide_on_fullscreen: bool = True  # auto-hide when active workspace has fullscreen window
+    update_checks: bool = False
+    checked_release: int = 0
     quota_warning: int = 10
     power_saver: bool = False
     compact_focus: bool = False
@@ -120,7 +122,7 @@ def load_overlay_state() -> OverlayState:
                 "mode", "ui_theme", "margin_right", "margin_bottom", "mascot_width", "mascot_height",
                 "sprite_scale", "sprite_opacity", "visible", "snooze_until", "enabled_characters", "char_styles",
                 "active_speaker", "positions", "window_mode", "roam_enabled", "roam_area", "pinned", "avoid_content",
-                "hide_on_fullscreen", "alerts_enabled", "quota_warning", "power_saver", "compact_focus", "remember_workspaces", "workspace_profiles", "gravity_enabled", "session_id", "glb_path",
+                "hide_on_fullscreen", "alerts_enabled", "quota_warning", "update_checks", "checked_release", "power_saver", "compact_focus", "remember_workspaces", "workspace_profiles", "gravity_enabled", "session_id", "glb_path",
             ):
                 if k in raw:
                     setattr(state, k, raw[k])
@@ -162,6 +164,9 @@ def load_overlay_state() -> OverlayState:
     state.hide_on_fullscreen = bool(state.hide_on_fullscreen)
     if type(state.quota_warning) is not int or not 0 <= state.quota_warning <= 50:
         state.quota_warning = 10
+    state.update_checks = state.update_checks is True
+    if type(state.checked_release) is not int:
+        state.checked_release = 0
     state.power_saver = bool(state.power_saver)
     if not isinstance(state.workspace_profiles, dict):
         state.workspace_profiles = {}

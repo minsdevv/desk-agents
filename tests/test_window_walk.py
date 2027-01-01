@@ -202,6 +202,25 @@ class PointerTests(unittest.TestCase):
         self.assertNotEqual(frames[0], frames[1])
         self.assertEqual((c.margin_right, c.margin_bottom), (300, 400))
 
+    @patch.object(ui.GLib, "source_remove")
+    @patch.object(ui.GLib, "timeout_add", return_value=18)
+    def test_short_right_click_and_hold(self, schedule, remove):
+        c = self.c
+        self.event.button = 3
+        c._right_hold = 0
+        c._on_press(None, self.event)
+        schedule.assert_called_once_with(400, c._open_quick_actions)
+        c.app.show_context_menu.assert_not_called()
+        c._on_release(None, self.event)
+        remove.assert_called_once_with(18)
+        c.app.show_context_menu.assert_called_once()
+        c._on_press(None, self.event)
+        with patch("desk_agents.quick_gtk.open_wheel") as wheel:
+            c._open_quick_actions()
+            c._on_release(None, self.event)
+            wheel.assert_called_once_with(c)
+        c.app.show_context_menu.assert_called_once()
+
     def test_detach_when_window_disappears(self):
         c = self.c
         c._window_resume = 0

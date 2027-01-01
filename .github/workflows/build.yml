@@ -45,6 +45,7 @@ jobs:
           cache-dependency-path: requirements-portable.txt
       - run: python -m pip install -r requirements-portable.txt
       - run: python -m unittest discover -s tests -p "test_quota*.py" -v
+      - run: python -m unittest discover -s tests -p "test_release.py" -v
       - run: python portable.py --smoke-test
       - run: python -m PyInstaller --noconfirm --windowed --onedir --name DeskAgents --add-data "assets/sprites/reimu/idle.png:assets/sprites/reimu" portable.py
       - if: runner.os == 'Windows'
@@ -66,3 +67,38 @@ jobs:
           name: DeskAgents-${{ runner.os }}-${{ runner.arch }}
           path: DeskAgents-*.zip
           if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: [hyprland, portable]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify version
+        run: |
+          test "$GITHUB_REF_NAME" = "$(python3 -c 'from desk_agents import __version__; print("v"+__version__)')"
+      - uses: actions/download-artifact@v6
+        with:
+          path: packages
+      - name: Verify archives and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          mkdir publish
+          cp packages/DeskAgents-Linux-Hyprland/desk-agents-linux-x64.tar.gz "publish/DeskAgents-$tag-Linux-x64-Hyprland.tar.gz"
+          cp packages/DeskAgents-Windows-X64/DeskAgents-Windows.zip "publish/DeskAgents-$tag-Windows-x64.zip"
+          cp packages/DeskAgents-macOS-ARM64/DeskAgents-macOS.zip "publish/DeskAgents-$tag-macOS-arm64.zip"
+          cd publish
+          tar tzf *.tar.gz > linux-files
+          grep -Fx 'bin/desk-agent' linux-files
+          for archive in *.zip; do unzip -tq "$archive"; done
+          sha256sum DeskAgents-* > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$tag" --verify-tag --title "Desk Agents $tag" --notes-file "../releases/$tag.md" DeskAgents-* SHA256SUMS.txt

@@ -7,12 +7,13 @@ A desktop companion for keeping an eye on AI usage while you work.
 | Feature | Linux / Hyprland | Windows & macOS portable |
 | --- | --- | --- |
 | Draggable companion, quota dashboard, focus timer | Yes | Yes |
-| Animated sprites, window walking, live CLI sessions, Hermes chat | Yes | No |
+| Animated companion | Pixel and 2D sprites | Matcha Sprout |
+| Window walking, live CLI sessions, Hermes chat | Yes | No |
 | Runtime | GTK 3 + layer shell | Qt 6 |
 
 ## Download or run
 
-Open [Actions](https://github.com/minsdevv/desk-agents/actions/workflows/build.yml), select a successful run and download the artifact for your platform. Extract all archives. Portable builds are unsigned. On Windows open `DeskAgents.exe` with its accompanying files in place. On macOS open `DeskAgents.app`. Click the companion to view the dashboard. Right-click to choose a PNG or JPEG, reset the image or quit.
+Download a package from [Releases](https://github.com/minsdevv/desk-agents/releases/latest) or get a development build from [Actions](https://github.com/minsdevv/desk-agents/actions/workflows/build.yml). Extract all archives. Portable builds are unsigned. On Windows open `DeskAgents.exe` with its accompanying files in place. On macOS open `DeskAgents.app`. Click the companion to view the dashboard. Right-click to choose a PNG or JPEG, reset the image or quit.
 
 For a portable source build use Python 3.12 in a virtual environment.
 
@@ -32,9 +33,19 @@ desk-ctl toggle
 
 Hermes chat needs a separately configured Hermes API server. The companion and quota dashboard work without it.
 
+## Quick Actions
+
+Hold the right mouse button for 400 ms to open the wheel. Release and choose Board, Quota, Alerts, Settings or the current timer action. Click the centre to close. A short right click opens the full menu.
+
+New portable installations start with Matcha Sprout. Its eyes follow the pointer. The leaves sway, the companion reacts to dragging and a pair of glasses marks a focus interval. Choose **Settings → Sprout** to restore it. A custom picture stays static.
+
+## Updates
+
+Open **Settings** and select the version button to check GitHub Releases. The optional daily check is off by default. It requests the public latest release metadata from GitHub without credentials. If an update is available, **Get** opens its download page. Quit the current app and replace its extracted files to install. No code is downloaded or executed by the checker.
+
 ## Dashboard
 
-On Hyprland, Shift-click Clawd or choose **Tools → Agent dashboard**. On Windows and macOS, click the companion. The current development builds have four tabs.
+On Hyprland, Shift-click Clawd or choose **Tools → Agent dashboard**. On Windows and macOS, click the companion. The dashboard has four tabs.
 
 | Tab | Controls |
 | --- | --- |

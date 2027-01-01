@@ -4,6 +4,7 @@ import time
 import threading
 
 from desk_agents.providers import PROVIDERS
+from desk_agents import release, __version__
 from desk_agents.centers import QuotaCenter
 from desk_agents.config import save_overlay_state
 from desk_agents.quota import display, read_quota
@@ -171,7 +172,39 @@ class Dashboard:
             toggle.connect("toggled", self.adjust, key)
             self.inputs[key] = toggle
             page.add(toggle)
+        row = Gtk.Box(spacing=5)
+        auto = Gtk.CheckButton(label="Daily GitHub check")
+        auto.connect("toggled", self.adjust, "update_checks")
+        self.inputs["update_checks"] = auto
+        row.pack_start(auto, True, True, 0)
+        self.new_release = ""
+        self.update_btn = self.button(f"Check · v{__version__}", self.release_action)
+        row.add(self.update_btn)
+        page.add(row)
         page.add(self.label("Changes save automatically.", "board-meta"))
+
+    def release_action(self):
+        if self.new_release:
+            Gtk.show_uri_on_window(self.win, release.RELEASES, Gdk.CURRENT_TIME)
+        else:
+            self.check_release()
+
+    def check_release(self):
+        if not self.update_btn.get_sensitive():
+            return
+        self.update_btn.set_sensitive(False)
+        self.update_btn.set_label("Checking…")
+        release.check_async(lambda tag: GLib.idle_add(self.release_result, tag))
+
+    def release_result(self, tag):
+        self.update_btn.set_sensitive(True)
+        self.update_btn.set_label(release.status(tag))
+        if tag is not None:
+            self.app.state.checked_release = int(time.time())
+            save_overlay_state(self.app.state)
+        if tag and tag != self.new_release:
+            self.app._notify_alert_async("Update available", f"Desk Agents {tag} · open Settings")
+        self.new_release = tag
 
     def sync_settings(self):
         self.syncing = True
@@ -210,6 +243,8 @@ class Dashboard:
             if key == "compact_focus":
                 self.app.update_display_scale()
                 return False
+            if key == "update_checks" and value:
+                self.tools.check_daily()
             if key == "remember_workspaces":
                 self.app._bg_screen_dirty.set()
             save_overlay_state(self.app.state)

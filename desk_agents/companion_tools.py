@@ -9,6 +9,7 @@ from desk_agents.animations import AgentMood
 from desk_agents.config import save_overlay_state
 from desk_agents.timer import Pomodoro
 from desk_agents.centers import Notifications
+from desk_agents import release
 
 
 def personality_line(profile, event, hour):
@@ -101,6 +102,12 @@ class CompanionTools:
             self.last_greeting = now
             line = personality_line(self.app.state.personality, "hello", time.localtime().tm_hour)
             self.say(line or ("Quiet mode" if force else None))
+
+    def check_daily(self):
+        state = self.app.state
+        if state.update_checks and time.time() - state.checked_release >= release.DAY:
+            self.get_board().check_release()
+        return True
 
     def monitor_quota(self):
         if self.app.state.alerts_enabled and self.app.state.visible and not self.board_visible():

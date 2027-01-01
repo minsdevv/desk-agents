@@ -30,6 +30,7 @@ from desk_agents.animations import AgentMood
 from desk_agents.sizing import normalize_scale
 from desk_agents.characters import BANTER_SCRIPTS, CHARACTERS, CharacterSpec
 from desk_agents.context_menu import build_menu
+from desk_agents.quick import HOLD_MS
 from desk_agents.companion_tools import CompanionTools, personality_line
 from desk_agents.config import OverlayState, load_hermes_config, load_overlay_state, save_overlay_state
 from desk_agents.hermes_client import HermesClient, HermesEvent
@@ -512,6 +513,7 @@ class CompanionWindow:
 
         self._pressed_at = 0.0
         self._window_resume = 0.0
+        self._right_hold = 0
         self._pointer_down: bool = False
         self._dragging: bool = False
         self._drag_start_cursor: Optional[Tuple[int, int]] = None
@@ -707,6 +709,9 @@ class CompanionWindow:
         self.update_input_region()
 
     def hide(self) -> None:
+        if self._right_hold:
+            GLib.source_remove(self._right_hold)
+            self._right_hold = 0
         self._pointer_down = self._dragging = self.engine.dragging = False
         self._drag_vel.reset()
         if self._toast_hide_id:
@@ -749,6 +754,13 @@ class CompanionWindow:
         self.canvas.queue_draw()
         return False
 
+    def _open_quick_actions(self):
+        from desk_agents.quick_gtk import open_wheel
+        self._right_hold = 0
+        if self.is_visible() and not self._pointer_down:
+            open_wheel(self)
+        return False
+
     def _on_press(self, _w, ev: Gdk.EventButton) -> bool:
         if ev.button != 3 and self.engine.wake_up():
             if self.spec.id == "clawd":
@@ -756,7 +768,8 @@ class CompanionWindow:
                 self.app.tools.greet()
             self.app._set_tick_rate(33)
         if ev.button == 3:
-            self.app.show_context_menu(self.spec.id, ev)
+            if not self._right_hold and not self._pointer_down:
+                self._right_hold = GLib.timeout_add(HOLD_MS, self._open_quick_actions)
             return True
         if ev.button == 2:
             _, line = self.engine.trigger_poke()
@@ -897,6 +910,12 @@ class CompanionWindow:
         self.app._set_tick_rate(33)
 
     def _on_release(self, _w, ev: Gdk.EventButton) -> bool:
+        if ev.button == 3:
+            if self._right_hold:
+                GLib.source_remove(self._right_hold)
+                self._right_hold = 0
+                self.app.show_context_menu(self.spec.id, ev)
+            return True
         if ev.button != 1 or not self._pointer_down:
             return False
         # Apply any final motion skipped by the Wayland commit limiter.
@@ -1242,7 +1261,7 @@ class ReimuCirno2DApp:
         self._hermes_online: bool = False
         self._snooze_id = 0
         self._menu_open: bool = False
-        self._active_menu: Optional[Gtk.Menu] = None
+        self._active_menu: Optional[Gtk.Widget] = None
         self._last_tick: float = time.monotonic()
         self._next_banter_at: float = time.monotonic() + 28.0
         self._last_banter_at: float = 0.0
@@ -1717,6 +1736,8 @@ class ReimuCirno2DApp:
 
     def start_quota_monitor(self):
         self.tools.monitor_quota()
+        self.tools.check_daily()
+        GLib.timeout_add_seconds(3600, self.tools.check_daily)
         GLib.timeout_add_seconds(300, self.tools.monitor_quota)
         return False
 
@@ -2386,7 +2407,10 @@ class ReimuCirno2DApp:
 
     def _hide_overlay(self) -> None:
         if self._active_menu is not None:
-            self._active_menu.popdown()
+            if isinstance(self._active_menu, Gtk.Window):
+                self._active_menu.close()
+            else:
+                self._active_menu.popdown()
         self._hidden_by_fullscreen = False
         self.state.visible = False
         self.chat_win.hide()

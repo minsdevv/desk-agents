@@ -560,6 +560,14 @@ window.reimu-transparent {{
 .dashboard .quota-low { color: #ed895a; font-weight: bold; }
 .dashboard.matcha .quota-low { color: #a23e21; }
 .dashboard .board-title { font-weight: bold; font-size: 15px; }
+.quick-wheel { background: rgba(37, 60, 39, 0.72); border-radius: 136px; }
+.quick-wheel button {
+    color: #263e27; background: #f7f4e8; border: 2px solid #8baa78;
+    border-radius: 37px; min-width: 0; min-height: 0; padding: 0;
+    box-shadow: none; text-shadow: none; font: bold 12px monospace;
+}
+.quick-wheel button.wheel-close { background: #304d33; color: #fffced; font-size: 22px; }
+.quick-wheel button:hover, .quick-wheel button:focus { background: #d5edb7; color: #243b25; }
 .dashboard .center-text { font-family: monospace; font-size: 12px; }
 .dashboard stackswitcher button { transition: none; padding: 4px; min-width: 0; font-size: 12px; }
 .dashboard.matcha stackswitcher button:checked { background: #385c39; color: #fffced; }

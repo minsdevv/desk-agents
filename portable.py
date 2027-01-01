@@ -5,8 +5,8 @@ from dataclasses import asdict
 import sys
 import time
 
-from PySide6.QtCore import Qt, QSettings, QTimer, QThread, Signal
-from PySide6.QtGui import QPixmap, QImageReader
+from PySide6.QtCore import Qt, QSettings, QTimer, QThread, Signal, QUrl
+from PySide6.QtGui import QPixmap, QImageReader, QCursor, QDesktopServices, QContextMenuEvent
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QVBoxLayout,
                                QHBoxLayout, QMenu, QFileDialog, QMessageBox, QGridLayout, QCheckBox,
                                QTabWidget, QSlider, QPlainTextEdit)
@@ -15,6 +15,8 @@ from desk_agents.providers import PROVIDERS
 from desk_agents.centers import Notifications, QuotaCenter
 from desk_agents.quota import read_quota, display
 from desk_agents.timer import Pomodoro
+from desk_agents import release, sprout, __version__
+from desk_agents.quick import actions as wheel_actions, HOLD_MS, SIDE, DIAMETER
 from desk_agents.sizing import SIZE_PRESETS, normalize_scale, size_label, focus_scale
 
 DEFAULT = Path(__file__).resolve().parent / "assets/sprites/reimu/idle.png"
@@ -32,11 +34,13 @@ class Fetch(QThread):
 
 
 class Companion(QLabel):
+    checked_version = Signal(object)
+
     def __init__(self, settings=None):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAlignment(Qt.AlignCenter)
-        self.setToolTip("Click for dashboard · Drag to move · Right-click for options")
+        self.setToolTip("Click for dashboard · Right-click for options · Hold right for Quick Actions")
         self.settings = settings if settings is not None else QSettings("DeskAgents", "Companion")
         try:
             self.scale = normalize_scale(self.settings.value("scale", 1.0))
@@ -49,6 +53,14 @@ class Companion(QLabel):
         self.compact = QCheckBox("Shrink during focus sessions")
         self.compact.setChecked(self.settings.value("compact", False, type=bool))
         self.compact.toggled.connect(self.set_compact)
+        self.origin = None
+        self.joy_until = 0
+        self.is_sprout = False
+        self.frames = QTimer(self)
+        self.frames.timeout.connect(self.update)
+        self.right_hold = QTimer(self, singleShot=True)
+        self.right_hold.timeout.connect(self.wheel)
+        self.popup = None
         self.resize_picture(self.scale)
         self.notice = QLabel(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.notice.setAttribute(Qt.WA_ShowWithoutActivating)
@@ -137,9 +149,24 @@ class Companion(QLabel):
         self.alerts.toggled.connect(lambda value: self.settings.setValue("alerts", value))
         layout.addWidget(self.alerts)
         layout.addWidget(self.compact)
+        self.auto_check = QCheckBox("Daily GitHub check")
+        self.auto_check.setChecked(self.settings.value("update_checks", False, type=bool))
+        self.auto_check.toggled.connect(self.auto_changed)
+        self.new_release = None
+        self.check_btn = QPushButton(f"Check · v{__version__}")
+        self.check_btn.clicked.connect(self.check_version)
+        self.checked_version.connect(self.release_result)
+        updates = QHBoxLayout()
+        updates.addWidget(self.auto_check)
+        updates.addWidget(self.check_btn)
+        layout.addLayout(updates)
+        self.daily = QTimer(self)
+        self.daily.timeout.connect(self.daily_check)
+        self.daily.start(3600000)
+        QTimer.singleShot(1500, self.daily_check)
         layout.addStretch()
         actions = QHBoxLayout()
-        for label, fn in (("Choose image", self.choose), ("Reset image", self.reset), ("Quit", self.quit)):
+        for label, fn in (("Sprout", self.use_sprout), ("Choose image", self.choose), ("Reset", self.reset), ("Quit", self.quit)):
             button = QPushButton(label)
             button.clicked.connect(fn)
             actions.addWidget(button)
@@ -159,6 +186,33 @@ class Companion(QLabel):
         self.update_timer()
         if self.alerts.isChecked():
             self.check()
+
+    def auto_changed(self, value):
+        self.settings.setValue("update_checks", value)
+        self.daily_check()
+
+    def daily_check(self):
+        if self.auto_check.isChecked() and not self.new_release and time.time() - self.settings.value("checked_release", 0, type=int) >= release.DAY:
+            self.check_version()
+
+    def check_version(self):
+        if not self.check_btn.isEnabled():
+            return
+        if self.new_release:
+            QDesktopServices.openUrl(QUrl(release.RELEASES))
+            return
+        self.check_btn.setEnabled(False)
+        self.check_btn.setText("Checking…")
+        release.check_async(self.checked_version.emit)
+
+    def release_result(self, tag):
+        self.check_btn.setEnabled(True)
+        self.check_btn.setText(release.status(tag))
+        if tag is not None:
+            self.settings.setValue("checked_release", int(time.time()))
+        if tag:
+            self.notify("Update available", f"Desk Agents {tag} · open Settings")
+        self.new_release = tag
 
     def text_page(self, title, caption, label, callback):
         page = QWidget()
@@ -219,8 +273,9 @@ class Companion(QLabel):
         effective = focus_scale(scale, self.compact.isChecked(), self.timer.phase, self.timer.paused)
         side = min(round(140 * effective), area.width(), area.height())
         self.setFixedSize(side, side)
-        if not self.picture(self.settings.value("picture", str(DEFAULT))):
-            self.picture(DEFAULT)
+        path = self.settings.value("picture", "sprout")
+        if path == "sprout" or not self.picture(path):
+            self.use_sprout()
         self.scale = scale
         if hasattr(self, "size_slider"):
             self.size_slider.setValue(round(scale*100))
@@ -233,6 +288,21 @@ class Companion(QLabel):
                 if widget.isVisible():
                     self.place(widget)
 
+    def use_sprout(self):
+        self.is_sprout = True
+        self.settings.setValue("picture", "sprout")
+        self.clear()
+        self.frames.start(80)
+        self.update()
+
+    def paintEvent(self, event):
+        if not self.is_sprout:
+            return super().paintEvent(event)
+        cursor = self.mapFromGlobal(QCursor.pos()) - self.rect().center()
+        now = time.monotonic()
+        sprout.draw(self, now, (cursor.x(), cursor.y()), self.origin is not None,
+                    self.timer.phase == "focus" and not self.timer.paused, now < self.joy_until)
+
     def picture(self, path):
         reader = QImageReader(str(path))
         reader.setAutoTransform(True)
@@ -243,6 +313,8 @@ class Companion(QLabel):
         pix = QPixmap.fromImage(reader.read())
         if pix.isNull():
             return False
+        self.frames.stop()
+        self.is_sprout = False
         self.setPixmap(pix)
         if hasattr(self, "settings"):
             self.settings.setValue("picture", str(path))
@@ -324,6 +396,7 @@ class Companion(QLabel):
             self.update_timer()
 
     def notify(self, title, detail):
+        self.joy_until = time.monotonic() + 1.3
         self.notifications.add(title, detail)
         self.render_pages()
         if not self.dismiss.isActive():
@@ -346,8 +419,8 @@ class Companion(QLabel):
         y = self.y()-widget.height()-6
         widget.move(x, y if y >= area.top() else min(area.bottom()-widget.height(), self.y()+self.height()+6))
 
-    def dashboard(self):
-        self.tabs.setCurrentIndex(0)
+    def dashboard(self, page=0):
+        self.tabs.setCurrentIndex(int(page))
         self.panel.adjustSize()
         self.place(self.panel)
         self.panel.show()
@@ -355,6 +428,8 @@ class Companion(QLabel):
         self.panel.raise_()
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.RightButton and self.origin is None:
+            self.right_hold.start(HOLD_MS)
         if event.button() == Qt.LeftButton:
             self.origin = event.globalPosition().toPoint()
             self.offset = self.origin - self.pos()
@@ -370,12 +445,54 @@ class Companion(QLabel):
                     self.place(self.notice)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.RightButton and self.right_hold.isActive():
+            self.right_hold.stop()
+            self.show_menu(event.globalPosition().toPoint())
+            return
         if self.origin is not None and event.button() == Qt.LeftButton:
             self.origin = None
+            self.joy_until = time.monotonic() + 1
             if not self.moved:
                 self.dashboard()
 
+    def wheel(self):
+        if self.popup:
+            self.popup.close()
+        popup = self.popup = QWidget(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        popup.setAttribute(Qt.WA_TranslucentBackground)
+        popup.setFixedSize(SIDE, SIDE)
+        ring = QWidget(popup)
+        ring.setFixedSize(SIDE, SIDE)
+        ring.setStyleSheet("""
+            QWidget { background:rgba(37,60,39,186); border-radius:136px; }
+            QPushButton { background:#f7f4e8; border:2px solid #8baa78; border-radius:37px;
+                          color:#263e27; font:bold 12px monospace; }
+            QPushButton:hover { background:#d5edb7; }
+        """)
+        for label, action, x, y in wheel_actions(self.timer):
+            button = QPushButton(label, ring)
+            button.setGeometry(x, y, DIAMETER, DIAMETER)
+            button.clicked.connect(lambda _, key=action: self.select_action(key))
+        area = self.screen().availableGeometry()
+        center = self.geometry().center()
+        popup.move(max(area.left(), min(center.x()-SIDE//2, area.right()-SIDE)),
+                   max(area.top(), min(center.y()-SIDE//2, area.bottom()-SIDE)))
+        popup.show()
+        QTimer.singleShot(9000, popup.close)
+
+    def select_action(self, key):
+        self.popup.close()
+        if key in ("25", "pause", "resume"):
+            self.toggle_timer(key)
+        elif key != "close":
+            self.dashboard(["home", "quota", "alerts", "settings"].index(key))
+
     def contextMenuEvent(self, event):
+        if event.reason() == QContextMenuEvent.Reason.Keyboard:
+            self.show_menu(event.globalPos())
+        event.accept()
+
+    def show_menu(self, pos):
         menu = QMenu(self)
         menu.addAction("Dashboard").triggered.connect(self.dashboard)
         sizes = menu.addMenu(f"Size · {self.scale:.0%}")
@@ -387,10 +504,14 @@ class Companion(QLabel):
         for label, fn in (("Choose image…", self.choose),
                           ("Reset image", self.reset), ("Quit", self.quit)):
             menu.addAction(label).triggered.connect(fn)
-        menu.exec(event.globalPos())
+        menu.exec(pos)
+        menu.deleteLater()
 
     def quit(self):
         self.tick.stop()
+        self.frames.stop()
+        if self.popup:
+            self.popup.close()
         self.hide()
         self.panel.hide()
         self.notice.hide()
@@ -419,7 +540,14 @@ if __name__ == "__main__":
         assert float(pet.settings.value("scale")) == 3.0
         pet.resize_picture(1.0)
         pet.dashboard()
+        assert pet.is_sprout and not pet.grab().isNull()
+        pet.reset()
         assert pet.pixmap() and not pet.pixmap().isNull()
+        pet.use_sprout()
+        pet.wheel()
+        assert pet.popup.isVisible()
+        pet.select_action("settings")
+        assert pet.tabs.currentIndex() == 3
         pet.worker.wait()
         app.processEvents()
         assert pet.cells["Codex", "5h"].text() == "25%"
