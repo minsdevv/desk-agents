@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from desk_agents.theme import UI_THEMES
+from desk_agents.sizing import normalize_scale
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_GLB_PATH = PROJECT_ROOT / "assets" / "reimu.glb"
@@ -53,7 +54,7 @@ class OverlayState:
     margin_bottom: int = 28
     mascot_width: int = 230
     mascot_height: int = 250
-    sprite_scale: float = 1.0  # 0.45 (tiny) .. 1.6 (large)
+    sprite_scale: float = 1.0  # 0.45 .. 3.0
     sprite_opacity: float = 0.92  # 0.35 .. 1.0 (translucent companion opacity)
     visible: bool = True
     snooze_until: int = 0
@@ -134,7 +135,10 @@ def load_overlay_state() -> OverlayState:
         state.active_speaker = "reimu"
     if state.ui_theme not in UI_THEMES:
         state.ui_theme = "frosted"
-    state.sprite_scale = max(0.45, min(1.6, float(state.sprite_scale or 1.0)))
+    try:
+        state.sprite_scale = normalize_scale(state.sprite_scale)
+    except (ValueError, TypeError, OverflowError):
+        state.sprite_scale = 1.0
     state.sprite_opacity = max(0.35, min(1.0, float(state.sprite_opacity if state.sprite_opacity is not None else 0.92)))
     if not isinstance(state.snooze_until, int) or state.snooze_until < 0:
         state.snooze_until = 0

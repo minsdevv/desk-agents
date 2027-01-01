@@ -31,7 +31,7 @@ Usage:
 
   # Visual Models (2D Chibi / Pixel / 3D GLB):
   desk-ctl model list | set <2d|pixel|3d> | char <id> <2d|pixel>
-  desk-ctl model add <id> | remove <id> | size <tiny|small|medium|large|0.5..1.6> | glb <path>
+  desk-ctl model add <id> | remove <id> | size <tiny|small|medium|large|xl|xxl|huge|giant|0.45..3.0|45%..300%> | glb <path>
 
   # Multi-CLI Hook Bridge (Claude Code, Codex, Antigravity, OpenCode, Hermes):
   desk-ctl hook status
@@ -62,12 +62,7 @@ from desk_agents.characters import CHARACTERS
 from desk_agents.config import load_overlay_state, save_overlay_state
 from desk_agents.ipc import send_ipc_command
 
-SIZE_PRESETS = {
-    "tiny": 0.60,
-    "small": 0.80,
-    "medium": 1.00,
-    "large": 1.28,
-}
+from desk_agents.sizing import parse_size
 
 
 def _launch_daemon(mode: str | None = None, open_chat: bool = False) -> None:
@@ -214,26 +209,21 @@ def _handle_model_cmd(args: list[str]) -> int:
 
     if sub == "size":
         if len(args) < 2:
-            print("Usage: desk-ctl model size <tiny|small|medium|large|0.5..1.6>", file=sys.stderr)
+            print("Usage: desk-ctl model size <tiny|small|medium|large|xl|xxl|huge|giant|0.45..3.0|45%..300%>", file=sys.stderr)
             return 2
-        raw_sz = args[1].lower()
-        if raw_sz in SIZE_PRESETS:
-            scale = SIZE_PRESETS[raw_sz]
-        else:
-            try:
-                scale = float(raw_sz)
-            except ValueError:
-                print("Size must be tiny|small|medium|large or a number (0.5..1.6)", file=sys.stderr)
-                return 2
-        scale = max(0.45, min(1.6, scale))
-        st = load_overlay_state()
-        st.sprite_scale = scale
-        save_overlay_state(st)
+        try:
+            scale = parse_size(args[1])
+        except ValueError:
+            print("Use a size preset, a scale (0.45..3.0) or a percentage (45%..300%)", file=sys.stderr)
+            return 2
         try:
             resp = send_ipc_command({"cmd": "model_size", "scale": scale})
             print(json.dumps(resp, ensure_ascii=False))
             return 0 if resp.get("ok") else 1
         except OSError:
+            st = load_overlay_state()
+            st.sprite_scale = scale
+            save_overlay_state(st)
             print(json.dumps({"ok": True, "scale": scale, "saved": True}, ensure_ascii=False))
             return 0
 

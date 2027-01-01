@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QVBox
 from desk_agents.providers import Refills, PROVIDERS
 from desk_agents.quota import read_quota, display
 from desk_agents.timer import Pomodoro
+from desk_agents.sizing import SIZE_PRESETS, normalize_scale, size_label
 
 DEFAULT = Path(__file__).resolve().parent / "assets/sprites/reimu/idle.png"
 
@@ -26,15 +27,17 @@ class Fetch(QThread):
 
 
 class Companion(QLabel):
-    def __init__(self):
+    def __init__(self, settings=None):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setFixedSize(140, 140)
         self.setAlignment(Qt.AlignCenter)
         self.setToolTip("Click for dashboard · Drag to move · Right-click for options")
-        self.settings = QSettings("DeskAgents", "Companion")
-        if not self.picture(self.settings.value("picture", str(DEFAULT))):
-            self.picture(DEFAULT)
+        self.settings = settings if settings is not None else QSettings("DeskAgents", "Companion")
+        try:
+            self.scale = normalize_scale(self.settings.value("scale", 1.0))
+        except (ValueError, TypeError, OverflowError):
+            self.scale = 1.0
+        self.resize_picture(self.scale)
         self.notice = QLabel(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.notice.setAttribute(Qt.WA_ShowWithoutActivating)
         self.notice.setStyleSheet("background:#30482e;color:#fffced;padding:10px")
@@ -98,9 +101,25 @@ class Companion(QLabel):
         self.tick.timeout.connect(self.advance)
         self.tick.start(1000)
         area = self.screen().availableGeometry()
-        self.move(area.right()-170, area.bottom()-170)
+        self.move(max(area.left(), area.right()-self.width()-30), max(area.top(), area.bottom()-self.height()-30))
         self.origin = None
         self.check()
+
+    def resize_picture(self, scale):
+        area = self.screen().availableGeometry()
+        center, bottom = self.x()+self.width()//2, self.y()+self.height()
+        side = min(round(140 * scale), area.width(), area.height())
+        self.setFixedSize(side, side)
+        if not self.picture(self.settings.value("picture", str(DEFAULT))):
+            self.picture(DEFAULT)
+        self.scale = scale
+        self.settings.setValue("scale", scale)
+        if self.isVisible():
+            self.move(max(area.left(), min(center-side//2, area.right()+1-side)),
+                      max(area.top(), min(bottom-side, area.bottom()+1-side)))
+            for widget in (self.notice, self.panel):
+                if widget.isVisible():
+                    self.place(widget)
 
     def picture(self, path):
         reader = QImageReader(str(path))
@@ -177,7 +196,7 @@ class Companion(QLabel):
         area = self.screen().availableGeometry()
         x = max(area.left(), min(self.x(), area.right()-widget.width()))
         y = self.y()-widget.height()-6
-        widget.move(x, y if y >= area.top() else min(area.bottom()-widget.height(), self.y()+146))
+        widget.move(x, y if y >= area.top() else min(area.bottom()-widget.height(), self.y()+self.height()+6))
 
     def dashboard(self):
         self.panel.adjustSize()
@@ -209,7 +228,14 @@ class Companion(QLabel):
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)
-        for label, fn in (("Dashboard", self.dashboard), ("Choose image…", self.choose),
+        menu.addAction("Dashboard").triggered.connect(self.dashboard)
+        sizes = menu.addMenu(f"Size · {self.scale:.0%}")
+        for name, scale in SIZE_PRESETS.items():
+            action = sizes.addAction(size_label(name))
+            action.setCheckable(True)
+            action.setChecked(self.scale == scale)
+            action.triggered.connect(lambda checked, value=scale: self.resize_picture(value))
+        for label, fn in (("Choose image…", self.choose),
                           ("Reset image", self.reset), ("Quit", self.quit)):
             menu.addAction(label).triggered.connect(fn)
         menu.exec(event.globalPos())
@@ -232,12 +258,15 @@ if __name__ == "__main__":
     if smoke:
         import tempfile
         tmp = tempfile.TemporaryDirectory()
-        QSettings.setDefaultFormat(QSettings.IniFormat)
-        QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, tmp.name)
+        settings = QSettings(str(Path(tmp.name) / "smoke.ini"), QSettings.IniFormat)
         read_quota = lambda: {"remaining": {"Codex": {"5h": (25, None)}}}
-    pet = Companion()
+    pet = Companion(settings if smoke else None)
     pet.show()
     if smoke:
+        pet.resize_picture(3.0)
+        assert pet.width() == min(420, pet.screen().availableGeometry().width(), pet.screen().availableGeometry().height())
+        assert float(pet.settings.value("scale")) == 3.0
+        pet.resize_picture(1.0)
         pet.dashboard()
         assert pet.pixmap() and not pet.pixmap().isNull()
         pet.worker.wait()

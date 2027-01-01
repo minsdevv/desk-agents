@@ -8,6 +8,7 @@ from gi.repository import Gtk, Pango
 
 from desk_agents.animations import AgentMood
 from desk_agents.characters import CHARACTERS
+from desk_agents.sizing import SIZE_PRESETS, size_label
 from desk_agents.theme import THEME_META, UI_THEMES
 
 
@@ -92,9 +93,10 @@ def build_menu(app, character):
             item(parent, "Restore sprite", partial(comp.choose_picture, True))
         item(parent, "Pixel", partial(app.set_global_style, "pixel"))
         item(parent, "2D Chibi", partial(app.set_global_style, "2d"))
-        parent.append(Gtk.SeparatorMenuItem())
-        for text, scale in (("Tiny", 0.6), ("Small", 0.8), ("Medium", 1.0), ("Large", 1.25)):
-            item(parent, mark(state.sprite_scale == scale, text), partial(app.set_sprite_scale, scale))
+
+    def sizes(parent):
+        for name, scale in SIZE_PRESETS.items():
+            item(parent, mark(state.sprite_scale == scale, size_label(name)), partial(app.set_sprite_scale, scale))
 
     def opacity(parent):
         for value in (100, 92, 78, 58):
@@ -108,8 +110,8 @@ def build_menu(app, character):
     def appearance(parent):
         for key in UI_THEMES:
             item(parent, mark(state.ui_theme == key, THEME_META[key][0]), partial(app.set_ui_theme, key))
-        parent.append(Gtk.SeparatorMenuItem())
-        section(parent, "Image, model & size", model)
+        section(parent, f"Size · {state.sprite_scale:.0%}", sizes)
+        section(parent, "Image & model", model)
         section(parent, f"Opacity · {state.sprite_opacity:.0%}", opacity)
         item(parent, "Reload colors", refresh)
 

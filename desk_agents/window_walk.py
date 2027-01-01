@@ -23,9 +23,11 @@ class Ledge:
             left, right = max(4, x), min(snap.width - 4, x + w)
             bottom = min(snap.height - 4, y + h)
             safe = max(4, snap.reserved_top)
-            p = max(2, min(6, canvas_width // 32))
+            # Grow on roomy windows, retaining the compact inset on tiled ones.
+            available = min((right-left)//24, (bottom-max(safe, y))//18)
+            p = max(2, min(int(available), canvas_width // 32))
             if y - safe < 9 * p:
-                p = min(p, 3)
+                p = min(p, max(3, int((y-safe)//9)))
             inset = y - safe < 9 * p
             top = max(safe, y) + 9 * p if inset else y
             if right - left >= 24 * p and bottom - top >= 18 * p:

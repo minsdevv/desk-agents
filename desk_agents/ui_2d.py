@@ -27,6 +27,7 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango, PangoCairo
 
 from desk_agents.animations import AgentMood
+from desk_agents.sizing import normalize_scale
 from desk_agents.characters import BANTER_SCRIPTS, CHARACTERS, CharacterSpec
 from desk_agents.context_menu import build_menu
 from desk_agents.companion_tools import CompanionTools, personality_line
@@ -615,17 +616,25 @@ class CompanionWindow:
     def _dims_for(style: str, scale: float) -> tuple[int, int]:
         # Generous transparent jump/squish/tilt headroom around sprite so limbs NEVER clip!
         base_w, base_h = (160, 152) if style == "pixel" else (268, 280)
-        s = max(0.45, min(1.6, float(scale or 1.0)))
+        s = normalize_scale(scale)
         return max(72, int(round(base_w * s))), max(68, int(round(base_h * s)))
 
     def apply_style_and_scale(self, style: str, scale: float) -> str:
-        actual = self.engine.set_style(style)
+        # Keep the visible bottom centre anchored even as transparent padding changes.
+        l, _, r, b = self.engine.visual_bounds()
+        anchor_x = self.margin_right + self.w - (l+r)/2
+        anchor_y = self.margin_bottom + self.h - b
+        actual = style if style == self.engine.style else self.engine.set_style(style)
         self.w, self.h = self._dims_for(actual, scale)
         self.engine.set_canvas_size(self.w, self.h)
+        l, _, r, b = self.engine.visual_bounds()
+        self.margin_right = anchor_x - self.w + (l+r)/2
+        self.margin_bottom = anchor_y - self.h + b
+        self.engine.cancel_waypoint()
         self.canvas.set_size_request(self.w, self.h)
         self.win.resize(self.w, self.h)
         self.update_input_region()
-        self.apply_margins()
+        self.apply_margins(force=True)
         self.canvas.queue_draw()
         return actual
 
@@ -2758,7 +2767,7 @@ class ReimuCirno2DApp:
         for cid in CHARACTERS:
             if cid not in self.companions:
                 self.state.char_styles[cid] = style if cid in ("reimu", "cirno") else "pixel"
-        save_overlay_state(self.state)
+        self.persist_positions()
         if self.chat_win.get_visible():
             self.position_chat_window()
         if self._is_char_visible(self.active_speaker):
@@ -2772,14 +2781,15 @@ class ReimuCirno2DApp:
         comp = self._get_comp(char_id)
         actual = comp.apply_style_and_scale(style, self.state.sprite_scale)
         self.state.char_styles[char_id] = actual
-        save_overlay_state(self.state)
+        self.persist_positions()
         return actual
 
     def set_sprite_scale(self, scale: float) -> float:
-        self.state.sprite_scale = max(0.45, min(1.6, float(scale)))
+        self.state.sprite_scale = normalize_scale(scale)
         for cid, comp in self.companions.items():
             comp.apply_style_and_scale(comp.engine.style, self.state.sprite_scale)
-        save_overlay_state(self.state)
+        self.persist_positions()
+        self._bg_screen_dirty.set()
         if self.chat_win.get_visible():
             self.position_chat_window()
         return self.state.sprite_scale
@@ -2866,9 +2876,12 @@ class ReimuCirno2DApp:
             _run_once(self.set_char_style, cid, style)
             return {"ok": True, "char": cid, "style": style}
         if cmd == "model_size":
-            scale = float(req.get("scale", 1.0))
+            try:
+                scale = normalize_scale(req.get("scale", 1.0))
+            except (ValueError, TypeError, OverflowError):
+                return {"ok": False, "error": "Invalid model size"}
             _run_once(self.set_sprite_scale, scale)
-            return {"ok": True, "scale": max(0.45, min(1.6, scale))}
+            return {"ok": True, "scale": scale}
         if cmd == "model_add":
             cid = str(req.get("char") or "").lower()
             if cid not in CHARACTERS:

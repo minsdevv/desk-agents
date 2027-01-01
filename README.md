@@ -55,9 +55,15 @@ For other tools, write `opencode.json`, `gemini.json` or `hermes.json` in `~/.co
 }
 ```
 
+## Companion size
+
+Right-click the companion and open **Appearance → Size** on Hyprland or **Size** on Windows and macOS. Choose a preset between 60% and 300%. The selection is saved automatically. On Hyprland the setting applies to all 2D and pixel companions. Clawd shrinks to fit narrow window ledges. The optional 3D renderer has separate dimensions.
+
+For a custom size on Hyprland, use `desk-ctl model size 175%` or `desk-ctl model size 1.75`. The accepted range is 45% to 300%. Use `desk-ctl model size medium` to return to 100%.
+
 ## Hyprland features
 
-Right-click a companion and select **Appearance → Image, model & size → Choose image**. The local image path is saved per character. Keep the file in place. **Restore sprite** returns to the animated character. Custom images are static.
+Right-click a companion and select **Appearance → Image & model → Choose image**. The local image path is saved per character. Keep the file in place. **Restore sprite** returns to the animated character. Custom images are static.
 
 Alerts appear under the companion's speech bubble. Toggle them in the chat drawer or with `desk-ctl alerts off`. Hiding the companion hides its alerts too.
 
@@ -122,7 +128,7 @@ desk-ctl hook install all
 desk-ctl hook uninstall all
 
 # Models & RoamBrain AI
-desk-ctl model list | set <pixel|2d|3d> | add <id> | remove <id> | size <tiny|small|medium|large>
+desk-ctl model list | set <pixel|2d|3d> | add <id> | remove <id> | size <tiny|small|medium|large|xl|xxl|huge|giant>
 desk-ctl brain [status|scan|train]
 desk-ctl llm [status|select]
 ```
