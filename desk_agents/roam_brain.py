@@ -49,6 +49,8 @@ class ScreenSnapshot:
     luma_grid: Optional[List[List[float]]] = None  # 4x6 in [0, 1]
     reserved_top: int = TOP_BAR_SAFE_Y
     fullscreen: bool = False  # True if active workspace currently has a fullscreen window
+    workspace: Optional[int] = None
+    origin: Tuple[int, int] = (0, 0)
 
 
 def _linspace(start: float, stop: float, count: int) -> List[float]:
@@ -203,7 +205,7 @@ def _parse_ppm_busy_luma(raw_ppm: bytes) -> Tuple[Optional[List[List[float]]], O
     return busy, luma
 
 
-def capture_screen_snapshot(use_screenshot: bool = True, include_cursor: bool = True) -> ScreenSnapshot:
+def capture_screen_snapshot(use_screenshot: bool = True, include_cursor: bool = True, monitor_origin=None) -> ScreenSnapshot:
     """Fast (~0.5ms for 2 IPC calls + optional pure-Python grim glance) Hyprland snapshot."""
     mon_w, mon_h = 1920, 1080
     active_ws = None
@@ -213,11 +215,18 @@ def capture_screen_snapshot(use_screenshot: bool = True, include_cursor: bool = 
     cursor = (mon_w // 2, mon_h // 2)
 
     mons = hypr_json("monitors")
+    ox, oy = 0, 0
+    output = None
     if isinstance(mons, list) and mons:
-        mon_w = int(mons[0].get("width", 1920))
-        mon_h = int(mons[0].get("height", 1080))
-        reserved_top = int((mons[0].get("reserved") or [0, TOP_BAR_SAFE_Y])[1])
-        ws = mons[0].get("activeWorkspace")
+        mon = next((m for m in mons if (m.get("x", 0), m.get("y", 0)) == monitor_origin), mons[0])
+        ox, oy = mon.get("x", 0), mon.get("y", 0)
+        output = mon.get("name")
+        scale = mon.get("scale") or 1
+        mon_w, mon_h = round(mon.get("width", 1920)/scale), round(mon.get("height", 1080)/scale)
+        if mon.get("transform", 0) % 2:
+            mon_w, mon_h = mon_h, mon_w
+        reserved_top = int((mon.get("reserved") or [0, TOP_BAR_SAFE_Y])[1])
+        ws = mon.get("activeWorkspace")
         if isinstance(ws, dict):
             active_ws = ws.get("id")
 
@@ -237,19 +246,19 @@ def capture_screen_snapshot(use_screenshot: bool = True, include_cursor: bool = 
             sz = cl.get("size") or [0, 0]
             if sz[0] > 60 and sz[1] > 40:
                 is_active = (cl.get("focusHistoryID") == 0)
-                windows.append((int(at[0]), int(at[1]), int(sz[0]), int(sz[1]), is_active))
+                windows.append((int(at[0])-ox, int(at[1])-oy, int(sz[0]), int(sz[1]), is_active))
 
     if include_cursor:
         cpos = get_cursor_pos()
         if cpos is not None:
-            cursor = cpos
+            cursor = (cpos[0]-ox, cpos[1]-oy)
 
     busy_grid = None
     luma_grid = None
     if use_screenshot:
         try:
             raw_ppm = subprocess.check_output(
-                ["grim", "-s", "0.05", "-t", "ppm", "-"],
+                ["grim", *(["-o", output] if output else []), "-s", "0.05", "-t", "ppm", "-"],
                 timeout=1.2,
                 stderr=subprocess.DEVNULL,
             )
@@ -266,6 +275,7 @@ def capture_screen_snapshot(use_screenshot: bool = True, include_cursor: bool = 
         luma_grid=luma_grid,
         fullscreen=has_fullscreen,
         reserved_top=reserved_top,
+        workspace=active_ws, origin=(ox, oy),
     )
 
 

@@ -489,10 +489,10 @@ class CompanionWindow:
         self.app = app
         self.spec = spec
         initial_style = "pixel" if app.state.mode == "pixel" else app.state.char_styles.get(spec.id, "2d")
-        self.w, self.h = self._dims_for(initial_style, app.state.sprite_scale)
+        self.w, self.h = self._dims_for(initial_style, app.state.display_scale())
         self.engine = SpriteCompanionEngine(spec, canvas_w=self.w, canvas_h=self.h, style=initial_style)
         # Re-sync dimensions in case character fell back to pixel (e.g. clawd/marisa/yinyang)
-        self.w, self.h = self._dims_for(self.engine.style, app.state.sprite_scale)
+        self.w, self.h = self._dims_for(self.engine.style, app.state.display_scale())
         self.engine.set_canvas_size(self.w, self.h)
         self.engine.roam_enabled = app.state.roam_enabled
         self.engine.roam_area = app.state.roam_area
@@ -1246,6 +1246,8 @@ class ReimuCirno2DApp:
         self._last_tick: float = time.monotonic()
         self._next_banter_at: float = time.monotonic() + 28.0
         self._last_banter_at: float = 0.0
+        self._monitor_origin = (0, 0)
+        self._workspace_key = None
         self._cached_monitor_size: Optional[tuple[int, int]] = None
         self._monitor_cache_at: float = 0.0
 
@@ -1360,6 +1362,12 @@ class ReimuCirno2DApp:
             self._tick_id = GLib.timeout_add(ms, self._on_tick)
 
     def _desired_tick_ms(self) -> int:
+        interval = self._animation_interval()
+        if interval and self.state.power_saver and not any(c._pointer_down for c in self.companions.values()):
+            return max(interval, 80)
+        return interval
+
+    def _animation_interval(self) -> int:
         vis = [c for c in self.companions.values() if c.is_visible()]
         if not vis:
             return 0
@@ -1443,7 +1451,7 @@ class ReimuCirno2DApp:
             if self._bg_screen_dirty.is_set() or (now - last_guard) >= (0.8 if follow else 12.0):
                 self._bg_screen_dirty.clear()
                 last_guard = now
-                snap = capture_screen_snapshot(use_screenshot=False, include_cursor=False)
+                snap = capture_screen_snapshot(use_screenshot=False, include_cursor=False, monitor_origin=self._monitor_origin)
                 _run_once(self._apply_screen_guard, snap)
 
             # Reuse the cursor sample for both eye tracking and proximity avoidance.
@@ -1468,6 +1476,8 @@ class ReimuCirno2DApp:
                 wait_sec = 0.35
             if self._menu_open and clawd and not self._hidden_by_fullscreen:
                 wait_sec = 0.08
+            if self.state.power_saver:
+                wait_sec = max(wait_sec, 0.18 if self._menu_open else 0.75)
             self._bg_screen_dirty.wait(timeout=wait_sec)
 
     def _apply_clawd_eye_target(self, cx: int, cy: int) -> None:
@@ -1475,6 +1485,8 @@ class ReimuCirno2DApp:
         if clawd is None or not clawd.is_visible() or clawd.engine.dragging or clawd._pointer_down:
             return
         mw, mh = self.monitor_size()
+        ox, oy = self._monitor_origin
+        cx, cy = cx-ox, cy-oy
         char_x = mw - clawd.margin_right - clawd.w * 0.5
         char_y = mh - clawd.margin_bottom - clawd.h * 0.5
         if not self._menu_open:
@@ -1482,9 +1494,63 @@ class ReimuCirno2DApp:
         if clawd.engine.set_eye_target(cx - char_x, cy - char_y):
             clawd.canvas.queue_draw()
 
+    def remember_layout(self):
+        key = self._workspace_key
+        if not key or not self.state.remember_workspaces:
+            return
+        profiles = self.state.workspace_profiles
+        profiles[key] = {
+            "scale": self.state.sprite_scale,
+            "positions": {cid: [round(c.margin_right), round(c.margin_bottom)]
+                          for cid, c in self.companions.items()},
+        }
+        if len(profiles) > 64:
+            del profiles[next(iter(profiles))]
+
+    def sync_workspace(self, snap):
+        if not self.state.remember_workspaces:
+            self._workspace_key = None
+            return
+        if snap.workspace is None or self._menu_open or any(c._pointer_down for c in self.companions.values()):
+            return
+        key = f"{snap.origin[0]},{snap.origin[1]}/{snap.workspace}"
+        if key == self._workspace_key:
+            return
+        self.remember_layout()
+        self._workspace_key = key
+        profile = self.state.workspace_profiles.get(key)
+        if not isinstance(profile, dict):
+            return
+        positions = profile.get("positions")
+        if not isinstance(positions, dict):
+            return
+        try:
+            scale = normalize_scale(profile["scale"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return
+        for cid, comp in self.companions.items():
+            comp.physics.stop()
+            comp.engine.falling = False
+            comp.engine.cancel_waypoint()
+            if scale != self.state.sprite_scale:
+                comp.apply_style_and_scale(comp.engine.style, self.state.display_scale(scale))
+            pair = positions.get(cid)
+            if isinstance(pair, list) and len(pair) == 2 and all(type(x) is int for x in pair):
+                comp.margin_right, comp.margin_bottom = pair
+                comp.apply_margins()
+        self.state.sprite_scale = scale
+        if self.chat_win.get_visible():
+            self.position_chat_window()
+        if self.tools.board_visible():
+            self.tools.dashboard.sync_settings()
+
     def _apply_screen_guard(self, snap: ScreenSnapshot) -> None:
         """Apply background Hyprland snapshot on GTK main thread (zero socket I/O here!)."""
         self.reload_theme(force=False)
+        self.monitor_size()
+        if snap.origin != getattr(self, "_monitor_origin", (0, 0)):
+            return
+        self.sync_workspace(snap)
         self._last_snap = snap
 
         # An explicitly opened dashboard has the same priority as chat.
@@ -1577,7 +1643,7 @@ class ReimuCirno2DApp:
         area = self.state.roam_area
 
         def _worker() -> None:
-            snap = capture_screen_snapshot(use_screenshot=True)
+            snap = capture_screen_snapshot(use_screenshot=True, monitor_origin=self._monitor_origin)
             for comp in targets:
                 spot = self.brain.choose_spot(
                     comp.w, comp.h, comp.margin_right, comp.margin_bottom,
@@ -1604,13 +1670,19 @@ class ReimuCirno2DApp:
             return self._cached_monitor_size
         display = Gdk.Display.get_default()
         if display and display.get_n_monitors() > 0:
-            g = display.get_monitor(0).get_geometry()
+            companion = self.companions.get(self.active_speaker)
+            surface = companion.win.get_window() if companion else None
+            monitor = display.get_monitor_at_window(surface) if surface else None
+            g = (monitor or display.get_primary_monitor() or display.get_monitor(0)).get_geometry()
+            self._monitor_origin = (g.x, g.y)
             self._cached_monitor_size = (g.width, g.height)
             self._monitor_cache_at = now
             return self._cached_monitor_size
         return 1920, 1080
 
     def persist_positions(self) -> None:
+        if self.state.remember_workspaces:
+            self.remember_layout()
         for cid, comp in self.companions.items():
             self.state.positions[cid] = {
                 "margin_right": int(round(comp.margin_right)),
@@ -1651,11 +1723,7 @@ class ReimuCirno2DApp:
     def _notify_alert_async(self, title: str, body: str, urgent: bool = False) -> None:
         if not self.state.alerts_enabled:
             return
-        target = self.companions.get(self.active_speaker)
-        if not target or not target.is_visible():
-            target = next((c for c in self.companions.values() if c.is_visible()), None)
-        if target:
-            target.toast_win.alert(target, title, body, urgent)
+        self.tools.notify(title, body, urgent)
 
     def handle_external_hook(self, event: str, source: str = "cli", detail: str = "", cwd: str = "") -> None:
         """React to external CLI agent lifecycle hooks & update Multi-Session Live HUD."""
@@ -2762,7 +2830,7 @@ class ReimuCirno2DApp:
             return
         self.state.mode = style
         for cid, comp in self.companions.items():
-            actual = comp.apply_style_and_scale(style, self.state.sprite_scale)
+            actual = comp.apply_style_and_scale(style, self.state.display_scale())
             self.state.char_styles[cid] = actual
         for cid in CHARACTERS:
             if cid not in self.companions:
@@ -2779,20 +2847,25 @@ class ReimuCirno2DApp:
 
     def set_char_style(self, char_id: str, style: str) -> str:
         comp = self._get_comp(char_id)
-        actual = comp.apply_style_and_scale(style, self.state.sprite_scale)
+        actual = comp.apply_style_and_scale(style, self.state.display_scale())
         self.state.char_styles[char_id] = actual
         self.persist_positions()
         return actual
 
     def set_sprite_scale(self, scale: float) -> float:
         self.state.sprite_scale = normalize_scale(scale)
-        for cid, comp in self.companions.items():
-            comp.apply_style_and_scale(comp.engine.style, self.state.sprite_scale)
+        self.update_display_scale()
+        return self.state.sprite_scale
+
+    def update_display_scale(self):
+        scale = self.state.display_scale()
+        for comp in self.companions.values():
+            if (comp.w, comp.h) != comp._dims_for(comp.engine.style, scale):
+                comp.apply_style_and_scale(comp.engine.style, scale)
         self.persist_positions()
         self._bg_screen_dirty.set()
         if self.chat_win.get_visible():
             self.position_chat_window()
-        return self.state.sprite_scale
 
     # ------------------------------------------------------------------
     # IPC Command Handler

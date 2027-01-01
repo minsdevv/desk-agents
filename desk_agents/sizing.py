@@ -27,3 +27,10 @@ def parse_size(text):
     if text.endswith("%"):
         return normalize_scale(float(text[:-1]) / 100)
     return normalize_scale(text)
+
+
+def focus_scale(scale, enabled, phase, paused):
+    """Temporarily reduce the on-screen size without changing the preference."""
+    if enabled and phase == "focus" and not paused:
+        return min(scale, max(0.45, min(1.0, scale * 0.65)))
+    return scale

@@ -32,6 +32,23 @@ desk-ctl toggle
 
 Hermes chat needs a separately configured Hermes API server. The companion and quota dashboard work without it.
 
+## Dashboard
+
+On Hyprland, Shift-click Clawd or choose **Tools → Agent dashboard**. On Windows and macOS, click the companion. The current development builds have four tabs.
+
+| Tab | Controls |
+| --- | --- |
+| Overview | Remaining percentages, local reset times and Pomodoro presets. Hyprland also lists live agent sessions. |
+| Quota | Bars show remaining capacity. Countdown labels show time to reset. Small charts show the last 16 reports in this session, ordered by sample. |
+| Alerts | View up to 50 recent notifications, check unread counts or clear the list. The history is kept in memory and disappears on exit. |
+| Settings | Adjust size, opacity, alerts and the low quota threshold. Set the threshold to zero to disable low warnings. |
+
+The default warning threshold is 10%. A low report triggers once until usage recovers above the threshold. Sources update independently during refresh. Unchanged Codex session files reuse cached report data.
+
+Choose a 15, 25 or 50 minute focus interval. Pause, resume and stop are available on all three platforms. Timer state survives restarts. Enable **Shrink during focus sessions** to temporarily reduce the companion size while the timer runs. Pausing or taking a break restores the configured size.
+
+On Hyprland, **Tools → Settings** opens settings directly. **Power saver** reduces animation and pointer sampling frequency. **Remember size and position per workspace** keeps up to 64 workspace layouts, keyed by monitor coordinates and workspace ID. Both options are off by default.
+
 ## Quota and alerts
 
 The dashboard displays **remaining** quota. A dash means that there is no current report. Refresh reads the available sources. With alerts enabled, the companion also checks every five minutes in the background while visible. The open dashboard checks every two minutes. An alert requires a measured increase from below 100% to 100% during the same app session. Expired data, the first reading and a missing report never trigger a refill. A reset can go undetected if the next report already shows usage.
@@ -77,7 +94,7 @@ Click a companion or run `desk-ctl chat`. Use **Pin**, **Gravity** and **Alerts*
 
 ### Right-click menu
 
-Chat and Pin are on the first level. **Agents** opens a new Hermes chat or jumps to a terminal. **Movement** controls gravity and window walking. Unpin first to move. **Appearance** contains themes, scale and opacity. **Tools → Settings & quit** contains companions, moods, alerts, fullscreen behavior and Quit.
+Chat and Pin are on the first level. **Agents** opens a new Hermes chat or jumps to a terminal. **Movement** controls gravity and window walking. Unpin first to move. **Appearance** contains themes, scale and opacity. **Tools → More & quit** contains companions, moods, alerts, fullscreen behavior and Quit.
 
 ### Clawd tools
 

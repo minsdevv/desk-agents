@@ -8,6 +8,7 @@ from gi.repository import GLib
 from desk_agents.animations import AgentMood
 from desk_agents.config import save_overlay_state
 from desk_agents.timer import Pomodoro
+from desk_agents.centers import Notifications
 
 
 def personality_line(profile, event, hour):
@@ -44,6 +45,8 @@ class CompanionTools:
         self.timer = Pomodoro.restore(app.state.pomodoro)
         self.alarm = 0
         self.dashboard = None
+        self.notifications = Notifications()
+        self.alert_timer = 0
         self.listener = None
         self.focus_available = None
         self.last_greeting = -3600
@@ -70,7 +73,10 @@ class CompanionTools:
     def _save_timer(self):
         self.app.sync_quick_timer()
         self.app.state.pomodoro = asdict(self.timer)
-        save_overlay_state(self.app.state)
+        if self.app.state.compact_focus:
+            self.app.update_display_scale()
+        else:
+            save_overlay_state(self.app.state)
 
     def focus(self, action):
         if self.timer.change(action, int(time.time())):
@@ -103,8 +109,30 @@ class CompanionTools:
                 board.load_quota()
         return True
 
-    def show_board(self):
-        self.get_board().open()
+    def notify(self, title, body, urgent=False):
+        self.notifications.add(title, body, urgent)
+        if urgent and self.alert_timer:
+            GLib.source_remove(self.alert_timer)
+            self.alert_timer = 0
+        if not self.alert_timer:
+            self.next_notice()
+
+    def next_notice(self):
+        self.alert_timer = 0
+        app = self.app
+        target = app.companions.get(app.active_speaker)
+        if not target or not target.is_visible():
+            target = next((c for c in app.companions.values() if c.is_visible()), None)
+        if not target or not app.state.alerts_enabled:
+            self.notifications.pending.clear()
+        if self.notifications.pending:
+            item = self.notifications.pending.popleft()
+            target.toast_win.alert(target, item.title, item.detail, item.urgent)
+            self.alert_timer = GLib.timeout_add(9100 if item.urgent else 6600, self.next_notice)
+        return False
+
+    def show_board(self, page="home"):
+        self.get_board().open(page)
 
     def get_board(self):
         if not self.dashboard:

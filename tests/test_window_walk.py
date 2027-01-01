@@ -64,6 +64,7 @@ class PointerTests(unittest.TestCase):
         c = self.c = ui.CompanionWindow.__new__(ui.CompanionWindow)
         c.spec = ui.CHARACTERS["clawd"]
         c.app = Mock(state=ui.OverlayState(window_mode='walk'), _last_snap=ui.ScreenSnapshot(1920, 1080), _menu_open=False)
+        c.app._monitor_origin = (0, 0)
         c.app.monitor_size.return_value = (1920, 1080)
         c.app.chat_win.get_visible.return_value = False
         c.engine = ui.SpriteCompanionEngine(c.spec, canvas_w=200, canvas_h=190, style="pixel")

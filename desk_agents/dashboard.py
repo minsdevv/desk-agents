@@ -3,7 +3,9 @@
 import time
 import threading
 
-from desk_agents.providers import PROVIDERS, Refills
+from desk_agents.providers import PROVIDERS
+from desk_agents.centers import QuotaCenter
+from desk_agents.config import save_overlay_state
 from desk_agents.quota import display, read_quota
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
@@ -33,24 +35,31 @@ class Dashboard:
         header.pack_start(self.label("✳  Agent dashboard", "board-title"), True, True, 0)
         header.add(self.button("×", self.close))
         self.card.add(header)
+        self.stack = Gtk.Stack()
+        self.stack.set_homogeneous(False)
+        switcher = Gtk.StackSwitcher(stack=self.stack, homogeneous=True)
+        self.card.add(switcher)
+        self.card.add(self.stack)
+        home = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
+        self.stack.add_titled(home, "home", "Overview")
         self.stats = self.label("", "board-meta")
-        self.card.add(self.stats)
+        home.add(self.stats)
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         self.scroll.add(self.rows)
-        self.card.add(self.scroll)
-        self.card.add(Gtk.Separator())
+        home.add(self.scroll)
+        home.add(Gtk.Separator())
         quota_header = Gtk.Box(spacing=5)
         quota_header.pack_start(self.label("Quota left", "board-title"), True, True, 0)
         self.checked = self.label("", "board-meta")
         quota_header.add(self.checked)
         self.reload = self.button("↻ Refresh", self.load_quota)
         quota_header.add(self.reload)
-        self.card.add(quota_header)
+        home.add(quota_header)
         grid = Gtk.Grid(column_spacing=6, row_spacing=6)
         self.cells = {}
-        self.refills = Refills()
+        self.center = QuotaCenter()
         self.optional = {}
         for col, title in enumerate(("Provider", "5 hours", "Week")):
             label = self.label(title, "board-meta")
@@ -76,18 +85,135 @@ class Dashboard:
         self.budget = self.label("", "board-meta")
         self.budget.set_no_show_all(True)
         grid.attach(self.budget, 0, len(PROVIDERS)+1, 3, 1)
-        self.card.add(grid)
-        self.card.add(Gtk.Separator())
+        home.add(grid)
+        home.add(Gtk.Separator())
         self.quota = None
         self.next_check = 0
         self.clock = self.label("", "board-title")
-        self.card.add(self.clock)
+        home.add(self.clock)
         self.progress = Gtk.ProgressBar()
         self.progress.set_no_show_all(True)
-        self.card.add(self.progress)
+        home.add(self.progress)
         self.buttons = Gtk.Box(spacing=6, homogeneous=True)
-        self.card.add(self.buttons)
+        home.add(self.buttons)
         self.controls = None
+        self.detail = self.text_page("quota", "Quota", "Remaining · time to reset", "Refresh", self.load_quota)
+        self.history = self.text_page("alerts", "Alerts", "Recent alerts · this session", "Clear", self.clear_history)
+        self.build_settings()
+        self.stack.connect("notify::visible-child", lambda *_: self.render_pages())
+
+    def text_page(self, key, title, caption, action, fn):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        header = Gtk.Box(spacing=4)
+        header.pack_start(self.label(caption, "board-meta"), True, True, 0)
+        button = self.button(action, fn)
+        if key == "quota":
+            self.detail_reload = button
+        header.add(button)
+        page.add(header)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_min_content_height(min(310, max(120, self.app.monitor_size()[1]-260)))
+        text = Gtk.Label(xalign=0, yalign=0, selectable=True)
+        text.set_line_wrap(True)
+        text.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        text.set_max_width_chars(44)
+        text.get_style_context().add_class("center-text")
+        scroll.add(text)
+        page.add(scroll)
+        self.stack.add_titled(page, key, title)
+        return text
+
+    def clear_history(self):
+        self.tools.notifications.clear()
+        self.render_pages()
+
+    def render_pages(self):
+        page = self.stack.get_visible_child_name()
+        notices = self.tools.notifications
+        if page == "alerts" and self.win.get_visible():
+            notices.unread = 0
+            text = notices.text()
+            if self.history.get_text() != text:
+                self.history.set_text(text)
+        title = f"Alerts · {notices.unread}" if notices.unread else "Alerts"
+        tab = self.stack.get_child_by_name("alerts")
+        if self.stack.child_get_property(tab, "title") != title:
+            self.stack.child_set_property(tab, "title", title)
+        if page == "quota":
+            text = self.center.text((self.quota or {}).get("remaining", {}), time.time())
+            if self.detail.get_text() != text:
+                self.detail.set_text(text)
+
+    def build_settings(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.stack.add_titled(page, "settings", "Settings")
+        self.inputs = {}
+        self.syncing = False
+        self.delays = {}
+        for key, label, low, high in (("sprite_scale", "Size", 45, 300),
+                                      ("sprite_opacity", "Opacity", 35, 100),
+                                      ("quota_warning", "Low quota · 0 disables", 0, 50)):
+            page.add(self.label(label, "board-meta"))
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, 1)
+            scale.set_value_pos(Gtk.PositionType.RIGHT)
+            scale.set_digits(0)
+            scale.connect("format-value", lambda _, value: f"{value:.0f}%")
+            scale.connect("value-changed", self.adjust, key)
+            self.inputs[key] = scale
+            page.add(scale)
+        for key, label in (("alerts_enabled", "Agent and quota alerts"),
+                           ("compact_focus", "Shrink during focus sessions"),
+                           ("power_saver", "Power saver · fewer animation frames"),
+                           ("remember_workspaces", "Remember size and position per workspace"),
+                           ("hide_on_fullscreen", "Hide in fullscreen")):
+            toggle = Gtk.CheckButton(label=label)
+            toggle.connect("toggled", self.adjust, key)
+            self.inputs[key] = toggle
+            page.add(toggle)
+        page.add(self.label("Changes save automatically.", "board-meta"))
+
+    def sync_settings(self):
+        self.syncing = True
+        for key, widget in self.inputs.items():
+            value = getattr(self.app.state, key)
+            if isinstance(widget, Gtk.Scale):
+                widget.set_value(round(value*100) if key.startswith("sprite_") else value)
+            else:
+                widget.set_active(value)
+        self.syncing = False
+
+    def adjust(self, widget, key):
+        if self.syncing:
+            return
+        if key in self.delays:
+            GLib.source_remove(self.delays.pop(key))
+        if isinstance(widget, Gtk.Scale):
+            self.delays[key] = GLib.timeout_add(130, self.apply_setting, key)
+        else:
+            self.apply_setting(key)
+
+    def apply_setting(self, key):
+        self.delays.pop(key, None)
+        widget = self.inputs[key]
+        value = round(widget.get_value()) if isinstance(widget, Gtk.Scale) else widget.get_active()
+        if key == "sprite_scale":
+            self.app.set_sprite_scale(value/100)
+        elif key == "sprite_opacity":
+            self.app.set_sprite_opacity(value/100)
+        elif key == "alerts_enabled":
+            self.app.set_alerts_enabled(value)
+        elif key == "hide_on_fullscreen":
+            self.app.set_hide_on_fullscreen(value)
+        else:
+            setattr(self.app.state, key, value)
+            if key == "compact_focus":
+                self.app.update_display_scale()
+                return False
+            if key == "remember_workspaces":
+                self.app._bg_screen_dirty.set()
+            save_overlay_state(self.app.state)
+        return False
 
     @staticmethod
     def label(text, style=""):
@@ -109,27 +235,28 @@ class Dashboard:
         if not self.reload.get_sensitive():
             return
         self.reload.set_sensitive(False)
+        self.detail_reload.set_sensitive(False)
+        self.detail_reload.set_label("Checking…")
         self.checked.set_text("Checking…")
 
         def worker():
             result = None
             try:
-                result = read_quota(lambda stamp, row: GLib.idle_add(self.apply_codex, stamp, row))
+                result = read_quota(on_partial=lambda rows: GLib.idle_add(self.partial_rows, rows))
             finally:
                 GLib.idle_add(self.apply_quota, result)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def apply_codex(self, stamp, row):
-        if not self.quota:
-            self.quota = {"remaining": {}}
-        self.quota["remaining"]["Codex"] = row
-        self.codex_label.set_tooltip_text(
-            time.strftime("Local report · %d/%m %H:%M", time.localtime(stamp))
-            if stamp else "No recent Codex report")
+    def partial_rows(self, rows):
+        self.quota = {"remaining": {**(self.quota or {}).get("remaining", {}), **rows}}
         self.render_quota()
 
     def apply_quota(self, result):
+        stamp = result and result.get("codex_reported_at")
+        self.codex_label.set_tooltip_text(
+            time.strftime("Local report · %d/%m %H:%M", time.localtime(stamp))
+            if stamp else "No recent Codex report")
         self.quota = result
         rows = result["remaining"] if result else {}
         for name, widgets in self.optional.items():
@@ -137,42 +264,51 @@ class Dashboard:
                 widget.set_visible(bool(rows.get(name)))
         self.budget.set_visible("OpenRouter" in rows)
         self.budget.set_text("OpenRouter budget   " + display(rows.get("OpenRouter", {}).get("budget"), time.time()))
-        events = self.refills.update(rows)
-        if events:
-            self.app._notify_alert_async("Quota full · 100%", ", ".join(events))
+        for title, body in self.center.observe(rows, self.app.state.quota_warning, time.time()):
+            self.app._notify_alert_async(title, body)
         self.next_check = time.monotonic() + 120
         self.reload.set_sensitive(True)
+        self.detail_reload.set_sensitive(True)
+        self.detail_reload.set_label("Refresh")
         self.checked.set_text(time.strftime("Checked %H:%M", time.localtime(result["checked_at"]))
                               if result and any(result["remaining"].values()) else "Unavailable")
         self.render_quota()
 
     def render_quota(self):
+        self.render_pages()
         now = time.time()
         for (name, key), cell in self.cells.items():
             value = self.quota and self.quota["remaining"].get(name, {}).get(key)
             text = display(value, now)
-            if text != cell.get_text():
+            low = bool(text != "—" and self.app.state.quota_warning and value[0] <= self.app.state.quota_warning)
+            ctx = cell.get_style_context()
+            if text != cell.get_text() or low != ctx.has_class("quota-low"):
                 cell.set_text(text)
                 cell.set_tooltip_text("No current quota report" if text == "—" else
                                       "Remaining · local reset time" if value[1] else "Reset time unavailable")
-                ctx = cell.get_style_context()
-                if text != "—" and value[0] <= 15:
+                if low:
                     ctx.add_class("quota-low")
                 else:
                     ctx.remove_class("quota-low")
 
-    def open(self):
+    def open(self, page="home"):
         self.app.hide_chat()
         w, h = self.app.monitor_size()
         self.win.set_size_request(min(w-32, 410), -1)
         GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 16)
         GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.BOTTOM, 20)
+        self.sync_settings()
+        self.stack.show_all()
+        self.stack.set_visible_child_name(page)
         self.win.show_all()
         self.refresh()
         if not self.source:
             self.source = GLib.timeout_add_seconds(1, self.refresh)
 
     def close(self):
+        for key in list(self.delays):
+            GLib.source_remove(self.delays[key])
+            self.apply_setting(key)
         if self.source:
             GLib.source_remove(self.source)
             self.source = 0
@@ -228,7 +364,7 @@ class Dashboard:
                 btn.add(lines)
                 self.rows.add(btn)
             self.scroll.set_min_content_height(min(max(45, len(live)*56), 320,
-                                                    max(70, self.app.monitor_size()[1]-530)))
+                                                    max(70, self.app.monitor_size()[1]-575)))
             self.rows.show_all()
         for session, stamp in self.timestamps:
             stamp.set_text(session.elapsed_str() + " ago")

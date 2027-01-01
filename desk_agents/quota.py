@@ -1,6 +1,8 @@
 """Read account limits without inspecting credentials or estimating token costs."""
 
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -10,37 +12,48 @@ from desk_agents.providers import local_reports, openrouter_limit
 import time
 
 
+@lru_cache(maxsize=24)
+def _latest_sample(path, inode, mtime_ns, size):
+    # Metadata is part of the key. Never cache transcript lines.
+    best, limits = 0, {}
+    with path.open("rb") as stream:
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - 1024**2))
+        for line in stream:
+            if b'"rate_limits"' not in line or b'"token_count"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+                payload = event["payload"]
+                data = payload["rate_limits"]
+                if (event["type"] != "event_msg" or payload["type"] != "token_count"
+                        or data.get("limit_id") not in (None, "codex")
+                        or not isinstance(data.get("primary"), dict)):
+                    continue
+                stamp = datetime.fromisoformat(event["timestamp"]).timestamp()
+                if stamp > best:
+                    best, limits = stamp, data
+            except (KeyError, ValueError, AttributeError, TypeError, OverflowError, RecursionError):
+                continue
+    return best, limits
+
+
 def codex_limits(home, now):
     paths = []
     for path in (home / "sessions").rglob("*.jsonl"):
         try:
-            paths.append((path.stat().st_mtime, path))
+            stat = path.stat()
+            paths.append((stat.st_mtime, path, stat))
         except OSError:
             continue
     best, limits = 0, {}
     # Bound reads even when transcripts contain large tool outputs.
-    for modified, path in sorted(paths, reverse=True)[:12]:
+    for modified, path, stat in sorted(paths, reverse=True)[:12]:
         if modified < best:
             break
         try:
-            with path.open("rb") as stream:
-                stream.seek(max(0, os.fstat(stream.fileno()).st_size - 1024**2))
-                for line in stream:
-                    if b'"rate_limits"' not in line or b'"token_count"' not in line:
-                        continue
-                    try:
-                        event = json.loads(line)
-                        payload = event["payload"]
-                        data = payload["rate_limits"]
-                        if (event["type"] != "event_msg" or payload["type"] != "token_count"
-                                or data.get("limit_id") not in (None, "codex")
-                                or not isinstance(data.get("primary"), dict)):
-                            continue
-                        stamp = datetime.fromisoformat(event["timestamp"]).timestamp()
-                        if stamp > best:
-                            best, limits = stamp, data
-                    except (KeyError, ValueError, AttributeError, TypeError, OverflowError, RecursionError):
-                        continue
+            stamp, report = _latest_sample(path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if stamp > best:
+                best, limits = stamp, report
         except OSError:
             continue
     result = {}
@@ -77,14 +90,8 @@ def parse_agy(output, now):
     return rows
 
 
-def read_quota(on_codex=None):
-    stamp, codex = codex_limits(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex"), time.time())
-    if on_codex:
-        on_codex(stamp, codex)
-    rows = {"Codex": codex, "AGY Gemini": {}, "AGY Claude/GPT": {}}
-    rows.update(local_reports(time.time()))
-    if os.environ.get("DESK_AGENTS_OPENROUTER_KEY"):
-        rows["OpenRouter"] = openrouter_limit()
+def _agy_rows():
+    rows = {"AGY Gemini": {}, "AGY Claude/GPT": {}}
     try:
         agy = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
         proc = subprocess.run([agy, "usage"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -93,6 +100,33 @@ def read_quota(on_codex=None):
         rows.update(parse_agy(proc.stdout, time.time()))
     except (OSError, subprocess.SubprocessError, UnicodeError):
         pass
+    return rows
+
+
+def read_quota(on_codex=None, on_partial=None):
+    """Report independent sources as they arrive. Callbacks run on the caller thread."""
+    rows = local_reports(time.time())
+    if on_partial:
+        on_partial(dict(rows))
+    stamp = 0
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        codex = pool.submit(codex_limits, home, time.time())
+        agy = pool.submit(_agy_rows)
+        jobs = [codex, agy]
+        if os.environ.get("DESK_AGENTS_OPENROUTER_KEY"):
+            jobs.append(pool.submit(openrouter_limit))
+        for job in as_completed(jobs):
+            if job == codex:
+                stamp, rows["Codex"] = job.result()
+                if on_codex:
+                    on_codex(stamp, rows["Codex"])
+            elif job == agy:
+                rows.update(job.result())
+            else:
+                rows["OpenRouter"] = job.result()
+            if on_partial:
+                on_partial(dict(rows))
     return {"codex_reported_at": stamp, "checked_at": time.time(), "remaining": rows}
 
 

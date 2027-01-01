@@ -161,7 +161,9 @@ def build_menu(app, character):
             text = "Smart dodge" + (" · pinned" if state.pinned else "")
             item(parent, mark(state.smart_dodge, text), partial(app.tools.smart, not state.smart_dodge))
         parent.append(Gtk.SeparatorMenuItem())
-        section(parent, "Settings & quit", more)
+        section(parent, "More & quit", more)
+        item(parent, "Settings…", partial(app.tools.show_board, "settings"))
+        item(parent, "Notifications", partial(app.tools.show_board, "alerts"))
 
     def more(parent):
         section(parent, "Companions", companions)

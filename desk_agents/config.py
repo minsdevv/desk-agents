@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from desk_agents.theme import UI_THEMES
-from desk_agents.sizing import normalize_scale
+from desk_agents.sizing import normalize_scale, focus_scale
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_GLB_PATH = PROJECT_ROOT / "assets" / "reimu.glb"
@@ -73,10 +73,20 @@ class OverlayState:
     pinned: bool = False  # lock companion in place (disables autonomous roaming & auto-dodge)
     avoid_content: bool = True  # auto-dodge active window text/code interior
     hide_on_fullscreen: bool = True  # auto-hide when active workspace has fullscreen window
+    quota_warning: int = 10
+    power_saver: bool = False
+    compact_focus: bool = False
+    remember_workspaces: bool = False
+    workspace_profiles: dict = field(default_factory=dict)
     alerts_enabled: bool = True  # approval / long-run completion alerts
     gravity_enabled: bool = True  # 2D desktop physics (gravity, throw/bounce & window-top platforms)
     session_id: Optional[str] = None
     glb_path: str = str(DEFAULT_GLB_PATH)
+
+    def display_scale(self, scale=None):
+        timer = self.pomodoro if isinstance(self.pomodoro, dict) else {}
+        return focus_scale(self.sprite_scale if scale is None else scale, self.compact_focus,
+                           timer.get("phase"), timer.get("paused"))
 
 
 def _parse_dotenv(path: Path) -> dict[str, str]:
@@ -110,7 +120,7 @@ def load_overlay_state() -> OverlayState:
                 "mode", "ui_theme", "margin_right", "margin_bottom", "mascot_width", "mascot_height",
                 "sprite_scale", "sprite_opacity", "visible", "snooze_until", "enabled_characters", "char_styles",
                 "active_speaker", "positions", "window_mode", "roam_enabled", "roam_area", "pinned", "avoid_content",
-                "hide_on_fullscreen", "alerts_enabled", "gravity_enabled", "session_id", "glb_path",
+                "hide_on_fullscreen", "alerts_enabled", "quota_warning", "power_saver", "compact_focus", "remember_workspaces", "workspace_profiles", "gravity_enabled", "session_id", "glb_path",
             ):
                 if k in raw:
                     setattr(state, k, raw[k])
@@ -150,6 +160,12 @@ def load_overlay_state() -> OverlayState:
     state.pinned = bool(state.pinned)
     state.avoid_content = bool(state.avoid_content)
     state.hide_on_fullscreen = bool(state.hide_on_fullscreen)
+    if type(state.quota_warning) is not int or not 0 <= state.quota_warning <= 50:
+        state.quota_warning = 10
+    state.power_saver = bool(state.power_saver)
+    if not isinstance(state.workspace_profiles, dict):
+        state.workspace_profiles = {}
+    state.remember_workspaces = state.remember_workspaces is True
     state.alerts_enabled = bool(state.alerts_enabled)
     if state.window_mode not in ("walk", "sit", "off"):
         state.window_mode = "off"
